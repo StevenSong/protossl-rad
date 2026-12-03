@@ -75,7 +75,7 @@ if __name__ == "__main__":
         "--dataset",
         nargs=2,
         action="append",
-        required=True,
+        default=[],
         metavar=("NAME", "PATH"),
         help=f"dataset name ({', '.join(DATASETS)}) and full path to its root, repeat for multiple datasets",
     )
@@ -93,6 +93,8 @@ if __name__ == "__main__":
     ncpu = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 2))
     parser.add_argument("--num-workers", type=int, default=max(1, ncpu // 2))
     args = parser.parse_args()
+    if not args.dataset and not args.report_labels:
+        parser.error("give at least one --dataset or --report-labels")
     for name, _ in args.dataset + args.report_labels:
         if name not in DATASETS:
             parser.error(f"unknown dataset {name}, expected one of {list(DATASETS)}")

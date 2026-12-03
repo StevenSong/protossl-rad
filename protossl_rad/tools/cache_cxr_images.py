@@ -8,7 +8,7 @@ if __name__ == "__main__":
         "--dataset",
         nargs=2,
         action="append",
-        required=True,
+        default=[],
         metavar=("NAME", "PATH"),
         help=f"dataset name ({', '.join(DATASETS)}) and full path to its root, repeat for multiple datasets",
     )
@@ -22,6 +22,8 @@ if __name__ == "__main__":
         help="dataset name and full path to its directory of the report label export, repeat for multiple datasets",
     )
     args = parser.parse_args()
+    if not args.dataset and not args.report_labels:
+        parser.error("give at least one --dataset or --report-labels")
     for name, _ in args.dataset + args.report_labels:
         if name not in DATASETS:
             parser.error(f"unknown dataset {name}, expected one of {list(DATASETS)}")
