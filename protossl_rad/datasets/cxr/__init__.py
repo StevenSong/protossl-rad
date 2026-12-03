@@ -8,6 +8,7 @@ from ._base_cxr_dataset import BaseCXRDataset
 from ._chexpert_dataset import ChexpertDataset
 from ._chexpertplus_dataset import ChexpertPlusDataset
 from ._cxr_image_io import read_cxr_image, to_uint8_gray
+from ._image_manifest import MANIFEST_COLUMNS, read_image_manifest
 from ._mimic_cxr_dataset import MimicCXRDataset
 from ._report_labels import CHEXBERT_LABELS, combine_sections, encode_report_labels, get_report_labels
 from ._rexgradient_dataset import RexGradientDataset
@@ -43,6 +44,7 @@ def make_pretrain_dataset(
     views: Sequence[VIEW_T] | None = PRETRAIN_VIEWS,
     min_short_edge: int | None = PRETRAIN_MIN_SHORT_EDGE,
     report_labels_paths: Mapping[str, str] | None = None,
+    image_manifest: str | None = None,
     **kwargs,
 ) -> ConcatDataset:
     """
@@ -52,8 +54,10 @@ def make_pretrain_dataset(
     :param min_short_edge: drop images whose source short edge is smaller than this, `None` keeps all sizes
     :param report_labels_paths: pretraining dataset name -> full path to its directory of the report label export,
         for every dataset in `dataset_paths` or None. keeps only images of labelled studies and attaches the labels
-        (see `_report_labels`); give the same paths to the supervised and the self-supervised run so both see the
-        same images
+        (see `_report_labels`)
+    :param image_manifest: full path to an image manifest listing every dataset in `dataset_paths` (see
+        `_image_manifest`, written by `protossl_rad.tools.write_image_manifest`), keeps exactly its images; give the
+        same manifest to runs that must see the same images
     """
     if not dataset_paths:
         raise ValueError("dataset_paths must name at least one pretraining dataset")
@@ -65,6 +69,10 @@ def make_pretrain_dataset(
         raise ValueError(
             f"report_labels_paths has {sorted(report_labels_paths)}, expected every dataset in {sorted(dataset_paths)}"
         )
+    if image_manifest is not None:
+        listed = set(read_image_manifest(image_manifest)["dataset"])
+        if listed != set(dataset_paths):
+            raise ValueError(f"{image_manifest} lists {sorted(listed)}, expected exactly {sorted(dataset_paths)}")
     return ConcatDataset(
         [
             make_dataset(
@@ -74,6 +82,7 @@ def make_pretrain_dataset(
                 views=views,
                 min_short_edge=min_short_edge,
                 **({} if report_labels_paths is None else {"report_labels_path": report_labels_paths[name]}),
+                **({} if image_manifest is None else {"image_manifest": image_manifest}),
                 **kwargs,
             )
             for name, path in dataset_paths.items()

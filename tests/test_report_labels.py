@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from protossl_rad.datasets import _utils, metadata_build_disabled
-from protossl_rad.datasets.cxr import BaseCXRDataset, make_pretrain_dataset
+from protossl_rad.datasets.cxr import MANIFEST_COLUMNS, BaseCXRDataset, make_pretrain_dataset, read_image_manifest
 from protossl_rad.datasets.cxr._report_labels import (
     CHEXBERT_LABELS,
     combine_sections,
@@ -102,15 +102,15 @@ class ToyDataset(BaseCXRDataset):
     name = "toy"
     report_labels_dataset = "toy"
 
-    def __init__(self, *, dataset_path, split, views=None, report_labels_path=None, **kwargs):
-        # s1: two frontals and a lateral, s2: one frontal, s4: no labelled section
-        rows = [("s1", "PA"), ("s1", "AP"), ("s1", "LATERAL"), ("s2", "AP"), ("s3", "PA"), ("s4", "PA")]
+    def __init__(self, *, dataset_path, split, views=None, report_labels_path=None, image_manifest=None):
+        # s1: two frontals and a lateral, s2: one frontal, s4: no labelled section; i6 is the only val image
+        rows = [("s1", "PA"), ("s1", "AP"), ("s1", "LATERAL"), ("s2", "AP"), ("s3", "PA"), ("s4", "PA"), ("s5", "PA")]
         df = pd.DataFrame(
             {
                 "image_id": [f"i{i}" for i in range(len(rows))],
                 "patient_id": [study for study, _ in rows],
                 "study_id": [study for study, _ in rows],
-                "split": "train",
+                "split": ["train"] * 6 + ["val"],
                 "view_raw": [view for _, view in rows],
                 "rel_path": [f"i{i}.png" for i in range(len(rows))],
             }
@@ -126,6 +126,7 @@ class ToyDataset(BaseCXRDataset):
             use_cache=False,
             build_cache=False,
             report_labels_path=report_labels_path,
+            image_manifest=image_manifest,
         )
 
 
@@ -155,3 +156,51 @@ def test_make_pretrain_dataset_needs_labels_for_all():
         make_pretrain_dataset(
             dataset_paths={"mimic-cxr": "/m", "rexgradient": "/r"}, report_labels_paths={"mimic-cxr": "/l"}
         )
+
+
+def write_manifest(path, rows):
+    # rows: (dataset, image_id, study_id, split)
+    pd.DataFrame(rows, columns=MANIFEST_COLUMNS).to_csv(path, index=False)
+    read_image_manifest.cache_clear()
+    return str(path)
+
+
+def test_dataset_image_manifest(tmp_path):
+    manifest = write_manifest(
+        tmp_path / "m.csv",
+        [
+            ("toy", "i0", "s1", "train"),
+            ("toy", "i3", "s2", "train"),
+            ("toy", "i6", "s5", "val"),
+            ("other", "x", "y", "train"),
+        ],
+    )
+    common = dict(dataset_path=str(tmp_path), image_manifest=manifest)
+    assert list(ToyDataset(split="train", **common)._df["image_id"]) == ["i0", "i3"]
+    assert list(ToyDataset(split="val", **common)._df["image_id"]) == ["i6"]
+    assert len(ToyDataset(split="test", **common)) == 0
+    # another filter dropping a listed image is an error, not a silently smaller set
+    lateral_only = write_manifest(tmp_path / "lat.csv", [("toy", "i2", "s1", "train")])
+    with pytest.raises(ValueError, match="excluded by the views"):
+        ToyDataset(dataset_path=str(tmp_path), split="train", views=("frontal",), image_manifest=lateral_only)
+
+
+@pytest.mark.parametrize(
+    "rows, error, match",
+    [
+        ([("toy", "i9", "s9", "train")], AssertionError, "not in toy metadata"),
+        ([("toy", "i0", "s1", "val")], AssertionError, "study or split"),
+        ([("toy", "i0", "s2", "train")], AssertionError, "study or split"),
+        ([("other", "x", "y", "train")], ValueError, "lists no toy images"),
+    ],
+)
+def test_dataset_image_manifest_mismatch(tmp_path, rows, error, match):
+    manifest = write_manifest(tmp_path / "m.csv", rows)
+    with pytest.raises(error, match=match):
+        ToyDataset(dataset_path=str(tmp_path), split="train", image_manifest=manifest)
+
+
+def test_make_pretrain_dataset_manifest_datasets(tmp_path):
+    manifest = write_manifest(tmp_path / "m.csv", [("mimic-cxr", "a", "b", "train")])
+    with pytest.raises(ValueError, match="expected exactly"):
+        make_pretrain_dataset(dataset_paths={"mimic-cxr": "/m", "rexgradient": "/r"}, image_manifest=manifest)

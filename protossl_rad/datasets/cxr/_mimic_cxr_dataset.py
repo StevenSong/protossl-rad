@@ -25,11 +25,14 @@ class MimicCXRDataset(BaseCXRDataset):
         use_cache: bool = True,
         build_cache: bool = False,
         report_labels_path: str | None = None,
+        image_manifest: str | None = None,
     ):
         """
         :param report_labels_path: full path to the mimic directory of the report label export (e.g.
             `/path/to/labels/mimic`), keeps only images of studies with a labelled findings or impression
             section and attaches their CheXbert labels (`CHEXBERT_LABELS`, binary), see `_report_labels`
+        :param image_manifest: full path to an image manifest (see `_image_manifest`), keeps exactly its images of this
+            split
         """
         _path = Path(dataset_path)
         # the author-released gzipped tables at the dataset root
@@ -74,4 +77,5 @@ class MimicCXRDataset(BaseCXRDataset):
             use_cache=use_cache,
             build_cache=build_cache,
             report_labels_path=report_labels_path,
+            image_manifest=image_manifest,
         )

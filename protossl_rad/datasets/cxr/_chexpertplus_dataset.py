@@ -109,6 +109,7 @@ class ChexpertPlusDataset(BaseCXRDataset):
         with_labels: bool = False,
         label_subset: Sequence[str] | None = None,
         report_labels_path: str | None = None,
+        image_manifest: str | None = None,
     ):
         """
         :param with_labels: attach the authors' CheXbert impression labels (`CHEXBERT_LABELS`, see `encode_chexbert`),
@@ -117,6 +118,8 @@ class ChexpertPlusDataset(BaseCXRDataset):
         :param report_labels_path: instead of `with_labels`, full path to the chexpertplus directory of the report label
             export (e.g. `/path/to/labels/chexpertplus`), keeps only images of studies with a labelled findings or
             impression section and attaches their CheXbert labels (`CHEXBERT_LABELS`, binary), see `_report_labels`
+        :param image_manifest: full path to an image manifest (see `_image_manifest`), keeps exactly its images of this
+            split
         """
         if with_labels and report_labels_path is not None:
             raise ValueError("with_labels and report_labels_path are two label sources, give at most one")
@@ -132,6 +135,7 @@ class ChexpertPlusDataset(BaseCXRDataset):
             use_cache=use_cache,
             build_cache=build_cache,
             report_labels_path=report_labels_path,
+            image_manifest=image_manifest,
         )
         if with_labels:
             self.label_names = list(label_subset) if label_subset is not None else list(CHEXBERT_LABELS)

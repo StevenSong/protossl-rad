@@ -9,6 +9,7 @@ from torch.utils.data import Dataset
 from ...defines import SPLIT_T, UNKNOWN_LABEL, VIEW_T, canonical_view
 from .._image_cache import CachedImages, SourceReader, load_cached_images
 from ._cxr_image_io import read_cxr_image
+from ._image_manifest import read_image_manifest
 from ._report_labels import CHEXBERT_LABELS, encode_report_labels, get_report_labels
 
 # columns every dataset's per-image metadata must have before calling `_setup`
@@ -65,11 +66,13 @@ class BaseCXRDataset(Dataset, ABC):
         use_cache: bool,
         build_cache: bool,
         report_labels_path: str | None = None,
+        image_manifest: str | None = None,
         reader: SourceReader = read_cxr_image,
     ):
         # report_labels_path: full path to the dataset's directory of the report label export (see `_report_labels`),
         # keeps only images of studies with a labelled section and attaches their binary CheXbert labels. sets
-        # labels / label_names (None without report labels), subclasses with their own labels set them after this
+        # labels / label_names (None without report labels), subclasses with their own labels set them after this.
+        # image_manifest: full path to an image manifest (see `_image_manifest`), keeps exactly its images of the split
         # full_df covers every split, so ids are stable no matter which split/views are selected
         missing_cols = set(REQUIRED_COLUMNS) - set(full_df.columns)
         assert not missing_cols, f"metadata is missing columns: {missing_cols}"
@@ -106,7 +109,26 @@ class BaseCXRDataset(Dataset, ABC):
             assert unknown.empty, f"{len(unknown)} labelled studies not in {self.name} metadata: {list(unknown[:5])}"
             # studies without a labelled section (no findings or impression) are dropped
             mask &= full_df["study_id"].isin(report_labels.index)
+        if image_manifest is not None:
+            listed = read_image_manifest(image_manifest)
+            listed = listed[listed["dataset"] == self.name]
+            if listed.empty:
+                raise ValueError(f"{image_manifest} lists no {self.name} images")
+            meta = full_df.set_index("image_id").reindex(listed["image_id"])[["study_id", "split"]]
+            unknown = listed["image_id"][meta["split"].isna().to_numpy()]
+            assert unknown.empty, f"{len(unknown)} manifest images not in {self.name} metadata: {list(unknown[:5])}"
+            assert (meta.to_numpy() == listed[["study_id", "split"]].to_numpy()).all(), (
+                f"{image_manifest} disagrees with the {self.name} metadata on some images' study or split"
+            )
+            listed = set(listed.loc[listed["split"] == split, "image_id"])
+            mask &= full_df["image_id"].isin(listed)
         df = full_df[mask].reset_index(drop=True)
+        if image_manifest is not None and len(df) != len(listed):
+            dropped = sorted(listed - set(df["image_id"]))
+            raise ValueError(
+                f"{len(dropped)} {self.name} {split} images of {image_manifest} are excluded by the views, "
+                f"min_short_edge or report label filters, e.g. {dropped[:5]}"
+            )
         self._df = df
         self.labels = None
         self.label_names = None
