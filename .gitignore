@@ -13,3 +13,8 @@ dist/
 
 # uv env of the dev checkout
 .venv/
+
+temp/
+temp-*
+temp_*
+temp.*
