@@ -5,14 +5,40 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "protossl-rad"
 version = "0.1.0"
-description = "Radiology imaging datasets and ProtoViT-style prototype layers shared by ProtoSSL pretraining (DINOv2 fork) and downstream repos"
+description = "ProtoSSL on radiology images: datasets, ProtoViT-style prototype layers, and models built on ProtoSSL pretrained weights"
 requires-python = ">=3.10"
-# kept separate from the dinov2 setup.py so other repos can install this without dinov2's pinned torch/xformers
-dependencies = ["torch", "numpy", "pandas", "pillow", "tqdm"]
+# loose so the DINOv2 pretraining repo can install this next to its own pinned torch/xformers; this repo's own env is
+# pinned by tool.uv.constraint-dependencies and uv.lock
+dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm"]
 
 [project.optional-dependencies]
 dicom = ["pydicom", "pylibjpeg", "pylibjpeg-openjpeg"]
-test = ["pytest"]
+
+[dependency-groups]
+test = ["pytest"]  # jobs install it too
+dev = [{include-group = "test"}]
+
+[tool.uv]
+required-version = "==0.13.10"  # keep in step with envs/install-uv.sh
+python-preference = "only-managed"  # same uv-built CPython on every node, never conda/system
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython'",
+]
+# the torch build the pretraining repo exports from, so pretrained weights give the same outputs here; applies to this
+# repo's env only, not when installed as a dependency
+constraint-dependencies = ["torch==2.7.0", "torchvision==0.22.0"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true  # only the packages pinned to it above come from here
 
 [tool.setuptools.packages.find]
 include = ["protossl_rad*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
