@@ -18,3 +18,6 @@ temp/
 temp-*
 temp_*
 temp.*
+
+# slurm/job.sh's marker of a finished commit checkout, so job checkouts stay clean git trees
+/.ready
