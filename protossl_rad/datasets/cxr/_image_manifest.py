@@ -1,8 +1,8 @@
 """
 An image manifest fixes a pretraining image set (as RAD-DINO's training_images.csv): one row per image, every split,
-written by `protossl_rad.tools.write_image_manifest`. Datasets given a manifest keep exactly its images of their split
-and fail if their other filters (views, min short edge, report labels) would drop any, so every run given the same
-manifest sees the same images.
+the images.csv of a label set (`_label_set`, built by `protossl_rad.tools.build_label_set`). Datasets given a
+manifest keep exactly its images of their split and fail if their other filters (views, min short edge, report
+labels) would drop any, so every run given the same manifest sees the same images.
 """
 
 import functools

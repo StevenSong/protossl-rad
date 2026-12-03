@@ -102,7 +102,9 @@ class ToyDataset(BaseCXRDataset):
     name = "toy"
     report_labels_dataset = "toy"
 
-    def __init__(self, *, dataset_path, split, views=None, report_labels_path=None, image_manifest=None):
+    def __init__(
+        self, *, dataset_path, split, views=None, min_short_edge=None, report_labels_path=None, image_manifest=None, **_
+    ):
         # s1: two frontals and a lateral, s2: one frontal, s4: no labelled section; i6 is the only val image
         rows = [("s1", "PA"), ("s1", "AP"), ("s1", "LATERAL"), ("s2", "AP"), ("s3", "PA"), ("s4", "PA"), ("s5", "PA")]
         df = pd.DataFrame(
@@ -113,6 +115,8 @@ class ToyDataset(BaseCXRDataset):
                 "split": ["train"] * 6 + ["val"],
                 "view_raw": [view for _, view in rows],
                 "rel_path": [f"i{i}.png" for i in range(len(rows))],
+                "width": 600,
+                "height": 700,
             }
         )
         self._setup(
@@ -120,7 +124,7 @@ class ToyDataset(BaseCXRDataset):
             dataset_path=dataset_path,
             split=split,
             views=views,
-            min_short_edge=None,
+            min_short_edge=min_short_edge,
             transform=None,
             as_rgb=True,
             use_cache=False,
@@ -204,3 +208,59 @@ def test_make_pretrain_dataset_manifest_datasets(tmp_path):
     manifest = write_manifest(tmp_path / "m.csv", [("mimic-cxr", "a", "b", "train")])
     with pytest.raises(ValueError, match="expected exactly"):
         make_pretrain_dataset(dataset_paths={"mimic-cxr": "/m", "rexgradient": "/r"}, image_manifest=manifest)
+
+
+@pytest.fixture
+def toy_pretrain(export, tmp_path, monkeypatch):
+    # ToyDataset registered as a pretraining dataset, with a metadata source file and the toy export
+    from protossl_rad.datasets import cxr
+
+    monkeypatch.setitem(cxr.DATASETS, "toy", ToyDataset)
+    monkeypatch.setattr(cxr, "PRETRAIN_DATASETS", [*cxr.PRETRAIN_DATASETS, "toy"])
+    monkeypatch.setattr(ToyDataset, "metadata_files", ("meta.csv",), raising=False)
+    root = tmp_path / "toy-root"
+    root.mkdir()
+    (root / "meta.csv").write_text("a\n1\n")
+    return {"toy": str(root)}, str(export)
+
+
+def test_label_set_build_open_verify(toy_pretrain, tmp_path, capsys):
+    import argparse
+    import os
+
+    from protossl_rad.datasets.cxr import open_label_set
+    from protossl_rad.tools import build_label_set as tool
+
+    dataset_paths, export = toy_pretrain
+    out = tmp_path / "label-sets" / "toy-v1"
+    tool.build(argparse.Namespace(out=str(out), report_labels=[["toy", export]], allow_dirty=True), dataset_paths)
+    assert sorted(p.name for p in out.iterdir()) == ["export", "images.csv", "provenance.json"]
+    assert not os.access(out / "images.csv", os.W_OK)
+    assert list(out.parent.iterdir()) == [out]  # no temp directory left behind
+
+    label_set = open_label_set(str(out))
+    assert label_set.report_labels_paths == {"toy": str(out / "export" / "toy")}
+    provenance = label_set.provenance
+    assert provenance["counts"] == {"toy": {"train": {"images": 4, "studies": 3}}}
+    assert provenance["datasets"]["toy"]["report_labels"]["combined"]["n_studies"] == 3
+    with pytest.raises(ValueError, match="expected"):
+        open_label_set(str(out), images_sha256="0" * 64)
+
+    # a run given the label set sees its images and labels
+    ds = make_pretrain_dataset(
+        dataset_paths={"toy": dataset_paths["toy"]},
+        image_manifest=label_set.image_manifest,
+        report_labels_paths=label_set.report_labels_paths,
+    )
+    assert len(ds) == 4 and ds.datasets[0].labels.shape == (4, 14)
+
+    tool.verify(argparse.Namespace(label_set=str(out)), dataset_paths)
+    assert "OK, 4 images reproduced" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="never overwritten"):
+        tool.build(argparse.Namespace(out=str(out), report_labels=[["toy", export]], allow_dirty=True), dataset_paths)
+
+    # a changed source dataset table fails verification
+    (tmp_path / "toy-root" / "meta.csv").write_text("a\n2\n")
+    with pytest.raises(SystemExit):
+        tool.verify(argparse.Namespace(label_set=str(out)), dataset_paths)
+    assert "meta.csv differs" in capsys.readouterr().out

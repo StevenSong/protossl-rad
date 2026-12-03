@@ -21,6 +21,9 @@ SIZE_COLUMNS = ["width", "height"]
 class BaseCXRDataset(Dataset, ABC):
     name: str  # cache subdirectory
     report_labels_dataset: str | None = None  # the report label export's name for this dataset, if it has labels
+    # source tables the per-image metadata is parsed from, relative to the dataset root (hashed into label set
+    # provenance). image sizes read from image headers aren't covered
+    metadata_files: tuple[str, ...] = ()
     source_ids: torch.Tensor  # (N,), patient, N = n_images
     sample_ids: torch.Tensor  # (N,), image
     images: CachedImages  # N 8-bit grayscale images

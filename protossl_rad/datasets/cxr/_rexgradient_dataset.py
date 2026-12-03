@@ -10,12 +10,13 @@ from .._utils import load_cached_metadata, read_image_sizes
 from ._base_cxr_dataset import BaseCXRDataset
 
 SPLIT_MAPPING = {"train": "train", "valid": "val", "test": "test"}
+# per-split study-level json, relative to the dataset root
+METADATA_FILES = tuple(f"metadata/{s}_metadata_view_position.json" for s in SPLIT_MAPPING)
 
 
 def get_rexgradient_metadata(dataset_path: str) -> pd.DataFrame:
     # one row per image, parsed from the per-split study-level json (the train json alone is ~250 MB)
-    meta_dir = Path(dataset_path) / "metadata"
-    source_files = [str(meta_dir / f"{s}_metadata_view_position.json") for s in SPLIT_MAPPING]
+    source_files = [str(Path(dataset_path) / f) for f in METADATA_FILES]
 
     def build_fn() -> pd.DataFrame:
         rows = []
@@ -49,6 +50,7 @@ def get_rexgradient_metadata(dataset_path: str) -> pd.DataFrame:
 
 class RexGradientDataset(BaseCXRDataset):
     name = "rexgradient"
+    metadata_files = METADATA_FILES
     report_labels_dataset = "rexgradient"
 
     def __init__(

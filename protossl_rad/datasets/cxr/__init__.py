@@ -9,6 +9,7 @@ from ._chexpert_dataset import ChexpertDataset
 from ._chexpertplus_dataset import ChexpertPlusDataset
 from ._cxr_image_io import read_cxr_image, to_uint8_gray
 from ._image_manifest import MANIFEST_COLUMNS, read_image_manifest
+from ._label_set import LabelSet, open_label_set
 from ._mimic_cxr_dataset import MimicCXRDataset
 from ._report_labels import CHEXBERT_LABELS, combine_sections, encode_report_labels, get_report_labels
 from ._rexgradient_dataset import RexGradientDataset
@@ -56,8 +57,8 @@ def make_pretrain_dataset(
         for every dataset in `dataset_paths` or None. keeps only images of labelled studies and attaches the labels
         (see `_report_labels`)
     :param image_manifest: full path to an image manifest listing every dataset in `dataset_paths` (see
-        `_image_manifest`, written by `protossl_rad.tools.write_image_manifest`), keeps exactly its images; give the
-        same manifest to runs that must see the same images
+        `_image_manifest`; a label set's, see `open_label_set`), keeps exactly its images; give the same manifest to
+        runs that must see the same images
     """
     if not dataset_paths:
         raise ValueError("dataset_paths must name at least one pretraining dataset")

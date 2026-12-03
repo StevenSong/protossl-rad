@@ -7,10 +7,14 @@ from ...defines import SPLIT_T, VIEW_T
 from ._base_cxr_dataset import BaseCXRDataset
 
 SPLIT_MAPPING = {"train": "train", "validate": "val", "test": "test"}
+# the author-released gzipped tables at the dataset root
+SPLIT_FILE = "mimic-cxr-2.0.0-split.csv.gz"
+META_FILE = "mimic-cxr-2.0.0-metadata.csv.gz"
 
 
 class MimicCXRDataset(BaseCXRDataset):
     name = "mimic-cxr"
+    metadata_files = (SPLIT_FILE, META_FILE)
     report_labels_dataset = "mimic"
 
     def __init__(
@@ -35,10 +39,9 @@ class MimicCXRDataset(BaseCXRDataset):
             split
         """
         _path = Path(dataset_path)
-        # the author-released gzipped tables at the dataset root
-        df = pd.read_csv(_path / "mimic-cxr-2.0.0-split.csv.gz", dtype=str)
+        df = pd.read_csv(_path / SPLIT_FILE, dtype=str)
         meta = pd.read_csv(
-            _path / "mimic-cxr-2.0.0-metadata.csv.gz",
+            _path / META_FILE,
             usecols=["dicom_id", "ViewPosition", "Rows", "Columns"],
             dtype=str,
         )

@@ -5,7 +5,10 @@ ProtoSSL on radiology images. The package `protossl_rad` holds:
 - `datasets`: chest X-ray datasets and the PNG image cache (`PROTOSSL_RAD_CACHE_DIR`, default `~/.cache/protossl-rad`)
 - `prototypes`: ProtoViT-style prototype layers (greedy subprototype matching, prototype bank)
 - `models`: a standalone DINOv2-compatible ViT and `load_pretrained` for ProtoSSL exports (`protossl-vit-v1`)
-- `tools`: image caching, cache checks, linear probes, prototype usage
+- `tools`: image caching, cache checks, label sets, linear probes, prototype usage
+
+The pretraining images and report labels come from versioned label sets on the shared storage, see
+[docs/label-sets.md](docs/label-sets.md).
 
 Pretraining runs in the DINOv2 fork [StevenSong/dinov2-protossl](https://github.com/StevenSong/dinov2-protossl). That
 repo installs this package from GitHub at a pinned commit and exports weights in the format `protossl_rad.models` loads.

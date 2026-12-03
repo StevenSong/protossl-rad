@@ -15,6 +15,7 @@ from ._report_labels import CHEXBERT_LABELS
 SPLIT_MAPPING = {"train": "train", "valid": "test"}
 # listed in the author table but absent from the PNG release
 MISSING_IMAGES = {"train/patient32368/study1/view1_frontal.jpg"}
+METADATA_FILE = "df_chexpert_plus_240401.csv"
 # CheXbert labels of the impression section (the CheXpert labeling convention), one row per image, in the authors'
 # column order. not report_fixed.json: its labels don't follow the reports they're keyed to (a finding's label is as
 # often set whether or not the report mentions it), while the impression and findings files do
@@ -33,7 +34,7 @@ def _image_ids(path_to_image: pd.Series) -> pd.DataFrame:
 def get_chexpertplus_metadata(dataset_path: str) -> pd.DataFrame:
     # one row per image from the author-released table, cached since the image sizes are read from the PNG headers
     _path = Path(dataset_path)
-    source_files = [str(_path / "df_chexpert_plus_240401.csv")]
+    source_files = [str(_path / METADATA_FILE)]
 
     def build_fn() -> pd.DataFrame:
         df = pd.read_csv(
@@ -93,6 +94,7 @@ def get_chexpertplus_labels(dataset_path: str) -> pd.DataFrame:
 
 class ChexpertPlusDataset(BaseCXRDataset):
     name = "chexpertplus"
+    metadata_files = (METADATA_FILE,)
     report_labels_dataset = "chexpertplus"
 
     def __init__(
