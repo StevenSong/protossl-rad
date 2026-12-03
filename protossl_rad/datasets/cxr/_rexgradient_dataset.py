@@ -49,6 +49,7 @@ def get_rexgradient_metadata(dataset_path: str) -> pd.DataFrame:
 
 class RexGradientDataset(BaseCXRDataset):
     name = "rexgradient"
+    report_labels_dataset = "rexgradient"
 
     def __init__(
         self,
@@ -61,11 +62,14 @@ class RexGradientDataset(BaseCXRDataset):
         as_rgb: bool = True,
         use_cache: bool = True,
         build_cache: bool = False,
+        report_labels_path: str | None = None,
     ):
+        """
+        :param report_labels_path: full path to the rexgradient directory of the report label export (e.g.
+            `/path/to/labels/rexgradient`), keeps only images of studies with a labelled findings or impression
+            section and attaches their CheXbert labels (`CHEXBERT_LABELS`, binary), see `_report_labels`
+        """
         df = get_rexgradient_metadata(dataset_path)
-        # TODO: labels (metadata/*_chexbert_labels.csv, study-level, findings + impression)
-        self.labels = None
-        self.label_names = None
         self._setup(
             full_df=df,
             dataset_path=dataset_path,
@@ -76,4 +80,5 @@ class RexGradientDataset(BaseCXRDataset):
             as_rgb=as_rgb,
             use_cache=use_cache,
             build_cache=build_cache,
+            report_labels_path=report_labels_path,
         )

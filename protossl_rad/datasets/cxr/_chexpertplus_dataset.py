@@ -8,6 +8,7 @@ import torch
 from ...defines import SPLIT_T, UNKNOWN_LABEL, VIEW_T
 from .._utils import load_cached_metadata, read_image_sizes, validate_label_subset
 from ._base_cxr_dataset import BaseCXRDataset
+from ._report_labels import CHEXBERT_LABELS
 
 # the authors release train and valid; valid (the original CheXpert validation patients) is the CheXpert+ test set,
 # and there is no val split
@@ -19,22 +20,6 @@ MISSING_IMAGES = {"train/patient32368/study1/view1_frontal.jpg"}
 # often set whether or not the report mentions it), while the impression and findings files do
 LABEL_ARCHIVE = "chexbert_labels.zip"
 LABEL_FILE = "impression_fixed.json"
-LABELS = [
-    "Enlarged Cardiomediastinum",
-    "Cardiomegaly",
-    "Lung Opacity",
-    "Lung Lesion",
-    "Edema",
-    "Consolidation",
-    "Pneumonia",
-    "Atelectasis",
-    "Pneumothorax",
-    "Pleural Effusion",
-    "Pleural Other",
-    "Fracture",
-    "Support Devices",
-    "No Finding",
-]
 
 
 def _image_ids(path_to_image: pd.Series) -> pd.DataFrame:
@@ -88,7 +73,7 @@ def encode_chexbert(raw: pd.DataFrame) -> pd.DataFrame:
     # CheXbert 1 / 0 / -1 (uncertain) / missing (not mentioned) -> 1, 0, UNKNOWN_LABEL, 0: not mentioned counts as
     # negative as in CheXpert, uncertain mentions are left out of losses and metrics
     out = pd.DataFrame(index=raw.index)
-    for label in LABELS:
+    for label in CHEXBERT_LABELS:
         col = raw[label]
         assert col.isna().all() or set(col.dropna()) <= {1.0, 0.0, -1.0}, (label, set(col.dropna()))
         out[label] = col.map({1.0: 1, 0.0: 0, -1.0: UNKNOWN_LABEL}).fillna(0).astype(int)
@@ -108,6 +93,7 @@ def get_chexpertplus_labels(dataset_path: str) -> pd.DataFrame:
 
 class ChexpertPlusDataset(BaseCXRDataset):
     name = "chexpertplus"
+    report_labels_dataset = "chexpertplus"
 
     def __init__(
         self,
@@ -122,12 +108,18 @@ class ChexpertPlusDataset(BaseCXRDataset):
         build_cache: bool = False,
         with_labels: bool = False,
         label_subset: Sequence[str] | None = None,
+        report_labels_path: str | None = None,
     ):
         """
-        :param with_labels: attach the CheXbert impression labels (`LABELS`, see `encode_chexbert`), pretraining doesn't
-            need them
-        :param label_subset: optional subset of `LABELS` to keep, in this order
+        :param with_labels: attach the authors' CheXbert impression labels (`CHEXBERT_LABELS`, see `encode_chexbert`),
+            per image, over all images
+        :param label_subset: optional subset of `CHEXBERT_LABELS` to keep, in this order
+        :param report_labels_path: instead of `with_labels`, full path to the chexpertplus directory of the report label
+            export (e.g. `/path/to/labels/chexpertplus`), keeps only images of studies with a labelled findings or
+            impression section and attaches their CheXbert labels (`CHEXBERT_LABELS`, binary), see `_report_labels`
         """
+        if with_labels and report_labels_path is not None:
+            raise ValueError("with_labels and report_labels_path are two label sources, give at most one")
         df = get_chexpertplus_metadata(dataset_path)
         self._setup(
             full_df=df,
@@ -139,12 +131,11 @@ class ChexpertPlusDataset(BaseCXRDataset):
             as_rgb=as_rgb,
             use_cache=use_cache,
             build_cache=build_cache,
+            report_labels_path=report_labels_path,
         )
-        self.label_names = None
-        self.labels = None
         if with_labels:
-            self.label_names = list(label_subset) if label_subset is not None else list(LABELS)
-            validate_label_subset(self.label_names, LABELS)
+            self.label_names = list(label_subset) if label_subset is not None else list(CHEXBERT_LABELS)
+            validate_label_subset(self.label_names, CHEXBERT_LABELS)
             labels = get_chexpertplus_labels(dataset_path).set_index("image_id")
             # every released image is labeled, a miss here means the two author files disagree
             labels = labels.loc[self._df["image_id"], self.label_names]

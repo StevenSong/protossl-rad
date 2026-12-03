@@ -9,7 +9,8 @@ from PIL import Image
 from torch.utils.data import Dataset, Subset
 
 from protossl_rad.datasets.cxr import make_dataset
-from protossl_rad.datasets.cxr._chexpertplus_dataset import LABELS, encode_chexbert
+from protossl_rad.datasets.cxr._chexpertplus_dataset import encode_chexbert
+from protossl_rad.datasets.cxr._report_labels import CHEXBERT_LABELS
 from protossl_rad.defines import UNKNOWN_LABEL
 from protossl_rad.models import VisionTransformer, make_export
 from protossl_rad.prototypes import PrototypeBank, subtract_cls
@@ -116,10 +117,10 @@ def test_probe_finds_the_informative_features():
 
 
 def test_encode_chexbert():
-    raw = pd.DataFrame({label: [1.0, 0.0, -1.0, None] for label in LABELS})
+    raw = pd.DataFrame({label: [1.0, 0.0, -1.0, None] for label in CHEXBERT_LABELS})
     encoded = encode_chexbert(raw)
-    assert list(encoded.columns) == LABELS
-    assert encoded[LABELS[0]].tolist() == [1, 0, UNKNOWN_LABEL, 0]
+    assert list(encoded.columns) == CHEXBERT_LABELS
+    assert encoded[CHEXBERT_LABELS[0]].tolist() == [1, 0, UNKNOWN_LABEL, 0]
 
 
 def test_load_model_plain_state_dict(tmp_path):
@@ -261,7 +262,7 @@ def test_chexpert_dataset(tmp_path):
     }
     for split, items in rows.items():
         extra = {"Sex": "Male", "Age": 70, "Frontal/Lateral": "Frontal", "AP/PA": "AP"} if split == "val" else {}
-        df = pd.DataFrame([{"Path": p, **extra, **dict(zip(LABELS, y))} for p, y in items])
+        df = pd.DataFrame([{"Path": p, **extra, **dict(zip(CHEXBERT_LABELS, y))} for p, y in items])
         df.to_csv(tmp_path / f"{split}_labels.csv", index=False)
         for p, _ in items:
             rel = p.replace("CheXpert-v1.0/valid/", "val/")
@@ -270,7 +271,7 @@ def test_chexpert_dataset(tmp_path):
     common = dict(dataset_path=str(tmp_path), use_cache=False)
     val = make_dataset("chexpert", split="val", views=("frontal",), **common)
     assert list(val._df["image_id"]) == ["patient64541_study1_view1_frontal", "patient64542_study1_view1_frontal"]
-    assert val.label_names == LABELS
+    assert val.label_names == CHEXBERT_LABELS
     assert val.labels[0, 0] == 1 and val.labels[1, 13] == 1 and int(val.labels.sum()) == 2
     assert val[0]["image"].size == (604, 518)  # downsampled to the cache short edge, as when read from the cache
     test = make_dataset("chexpert", split="test", **common)

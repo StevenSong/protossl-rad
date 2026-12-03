@@ -29,19 +29,28 @@ def load_cached_metadata(
     *,  # enforce kwargs
     name: str,
     build_fn: Callable[[], pd.DataFrame],
-    source_files: Sequence[str],
+    source_files: Sequence[str] = (),
+    content_key: str | None = None,
 ) -> pd.DataFrame:
-    # parsing some source metadata is slow (e.g. large json), so cache the parsed table. keyed on the
-    # source files' size/mtime so updated sources rebuild the cache
-    fingerprint = "_".join(f"{f}:{os.path.getsize(f)}:{os.path.getmtime(f)}" for f in source_files)
+    """
+    parsing some source metadata is slow (e.g. large json), so cache the parsed table
+    :param source_files: key the cache on these files' path/size/mtime so updated sources rebuild it
+    :param content_key: key the cache on this instead (e.g. the sources' checksums), so one cached table serves copies
+        of the sources at different paths
+    """
+    if content_key is not None:
+        fingerprint = content_key
+        changed = f"the content key {content_key} differs from when the cache was built"
+    else:
+        fingerprint = "_".join(f"{f}:{os.path.getsize(f)}:{os.path.getmtime(f)}" for f in source_files)
+        changed = (
+            f"the source files {list(source_files)} have a different path, size or mtime than when the cache was built"
+        )
     hashed = hashlib.md5(f"{name}_{METADATA_VERSION}_{fingerprint}".encode("utf-8")).hexdigest()[:8]
     cache_file = os.path.join(CACHE_DIR, name, f"metadata_{hashed}.csv")
     if not os.path.exists(cache_file):
         if not _metadata_build_allowed:
-            raise FileNotFoundError(
-                f"{name} metadata is not cached as {cache_file}: the source files {list(source_files)} have a "
-                f"different path, size or mtime than when the cache was built"
-            )
+            raise FileNotFoundError(f"{name} metadata is not cached as {cache_file}: {changed}")
         print(f"Building {name} metadata, caching to {cache_file}")
         df = build_fn()
         os.makedirs(os.path.dirname(cache_file), exist_ok=True)

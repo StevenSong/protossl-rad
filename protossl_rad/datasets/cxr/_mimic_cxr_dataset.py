@@ -11,6 +11,7 @@ SPLIT_MAPPING = {"train": "train", "validate": "val", "test": "test"}
 
 class MimicCXRDataset(BaseCXRDataset):
     name = "mimic-cxr"
+    report_labels_dataset = "mimic"
 
     def __init__(
         self,
@@ -23,7 +24,13 @@ class MimicCXRDataset(BaseCXRDataset):
         as_rgb: bool = True,
         use_cache: bool = True,
         build_cache: bool = False,
+        report_labels_path: str | None = None,
     ):
+        """
+        :param report_labels_path: full path to the mimic directory of the report label export (e.g.
+            `/path/to/labels/mimic`), keeps only images of studies with a labelled findings or impression
+            section and attaches their CheXbert labels (`CHEXBERT_LABELS`, binary), see `_report_labels`
+        """
         _path = Path(dataset_path)
         # the author-released gzipped tables at the dataset root
         df = pd.read_csv(_path / "mimic-cxr-2.0.0-split.csv.gz", dtype=str)
@@ -56,9 +63,6 @@ class MimicCXRDataset(BaseCXRDataset):
             + df["image_id"]
             + ".jpg"
         )
-        # TODO: labels (chexpert / negbio / chexbert are per-study)
-        self.labels = None
-        self.label_names = None
         self._setup(
             full_df=df,
             dataset_path=dataset_path,
@@ -69,4 +73,5 @@ class MimicCXRDataset(BaseCXRDataset):
             as_rgb=as_rgb,
             use_cache=use_cache,
             build_cache=build_cache,
+            report_labels_path=report_labels_path,
         )

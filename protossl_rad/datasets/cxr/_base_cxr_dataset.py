@@ -9,6 +9,7 @@ from torch.utils.data import Dataset
 from ...defines import SPLIT_T, UNKNOWN_LABEL, VIEW_T, canonical_view
 from .._image_cache import CachedImages, SourceReader, load_cached_images
 from ._cxr_image_io import read_cxr_image
+from ._report_labels import CHEXBERT_LABELS, encode_report_labels, get_report_labels
 
 # columns every dataset's per-image metadata must have before calling `_setup`
 REQUIRED_COLUMNS = ["image_id", "patient_id", "study_id", "split", "view_raw", "rel_path"]
@@ -18,6 +19,7 @@ SIZE_COLUMNS = ["width", "height"]
 
 class BaseCXRDataset(Dataset, ABC):
     name: str  # cache subdirectory
+    report_labels_dataset: str | None = None  # the report label export's name for this dataset, if it has labels
     source_ids: torch.Tensor  # (N,), patient, N = n_images
     sample_ids: torch.Tensor  # (N,), image
     images: CachedImages  # N 8-bit grayscale images
@@ -62,8 +64,12 @@ class BaseCXRDataset(Dataset, ABC):
         as_rgb: bool,
         use_cache: bool,
         build_cache: bool,
+        report_labels_path: str | None = None,
         reader: SourceReader = read_cxr_image,
     ):
+        # report_labels_path: full path to the dataset's directory of the report label export (see `_report_labels`),
+        # keeps only images of studies with a labelled section and attaches their binary CheXbert labels. sets
+        # labels / label_names (None without report labels), subclasses with their own labels set them after this
         # full_df covers every split, so ids are stable no matter which split/views are selected
         missing_cols = set(REQUIRED_COLUMNS) - set(full_df.columns)
         assert not missing_cols, f"metadata is missing columns: {missing_cols}"
@@ -88,8 +94,26 @@ class BaseCXRDataset(Dataset, ABC):
             if not has_size:
                 raise ValueError(f"{self.name} metadata has no image sizes, can't filter by min_short_edge")
             mask &= full_df[SIZE_COLUMNS].min(axis=1) >= min_short_edge
+        report_labels = None
+        if report_labels_path is not None:
+            if self.report_labels_dataset is None:
+                raise ValueError(f"{self.name} has no report labels")
+            report_labels = get_report_labels(
+                report_labels_path, dataset=self.report_labels_dataset, cache_name=self.name
+            )
+            # every labelled study has images, a miss means the label export and the metadata disagree on study ids
+            unknown = report_labels.index[~report_labels.index.isin(full_df["study_id"])]
+            assert unknown.empty, f"{len(unknown)} labelled studies not in {self.name} metadata: {list(unknown[:5])}"
+            # studies without a labelled section (no findings or impression) are dropped
+            mask &= full_df["study_id"].isin(report_labels.index)
         df = full_df[mask].reset_index(drop=True)
         self._df = df
+        self.labels = None
+        self.label_names = None
+        if report_labels is not None:
+            self.label_names = list(CHEXBERT_LABELS)
+            labels = encode_report_labels(report_labels).loc[df["study_id"]]
+            self.labels = torch.tensor(labels.to_numpy(), dtype=torch.long)
 
         self.source_ids = torch.tensor(df["source_id"].to_numpy())
         self.sample_ids = torch.tensor(df["sample_id"].to_numpy())

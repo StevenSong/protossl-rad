@@ -9,6 +9,7 @@ from ._chexpert_dataset import ChexpertDataset
 from ._chexpertplus_dataset import ChexpertPlusDataset
 from ._cxr_image_io import read_cxr_image, to_uint8_gray
 from ._mimic_cxr_dataset import MimicCXRDataset
+from ._report_labels import CHEXBERT_LABELS, combine_sections, encode_report_labels, get_report_labels
 from ._rexgradient_dataset import RexGradientDataset
 
 DATASETS: dict[str, Type[BaseCXRDataset]] = {
@@ -41,6 +42,7 @@ def make_pretrain_dataset(
     split: SPLIT_T = "train",
     views: Sequence[VIEW_T] | None = PRETRAIN_VIEWS,
     min_short_edge: int | None = PRETRAIN_MIN_SHORT_EDGE,
+    report_labels_paths: Mapping[str, str] | None = None,
     **kwargs,
 ) -> ConcatDataset:
     """
@@ -48,15 +50,32 @@ def make_pretrain_dataset(
         the datasets used are exactly the keys given
     :param views: canonical views to keep, `None` keeps all views (as in RAD-DINO)
     :param min_short_edge: drop images whose source short edge is smaller than this, `None` keeps all sizes
+    :param report_labels_paths: pretraining dataset name -> full path to its directory of the report label export,
+        for every dataset in `dataset_paths` or None. keeps only images of labelled studies and attaches the labels
+        (see `_report_labels`); give the same paths to the supervised and the self-supervised run so both see the
+        same images
     """
     if not dataset_paths:
         raise ValueError("dataset_paths must name at least one pretraining dataset")
     unknown = set(dataset_paths) - set(PRETRAIN_DATASETS)
     if unknown:
         raise ValueError(f"{unknown} are not pretraining datasets, expected a subset of {PRETRAIN_DATASETS}")
+    # all or none, so the image set never depends on which datasets happened to get labels
+    if report_labels_paths is not None and set(report_labels_paths) != set(dataset_paths):
+        raise ValueError(
+            f"report_labels_paths has {sorted(report_labels_paths)}, expected every dataset in {sorted(dataset_paths)}"
+        )
     return ConcatDataset(
         [
-            make_dataset(name, dataset_path=path, split=split, views=views, min_short_edge=min_short_edge, **kwargs)
+            make_dataset(
+                name,
+                dataset_path=path,
+                split=split,
+                views=views,
+                min_short_edge=min_short_edge,
+                **({} if report_labels_paths is None else {"report_labels_path": report_labels_paths[name]}),
+                **kwargs,
+            )
             for name, path in dataset_paths.items()
         ]
     )

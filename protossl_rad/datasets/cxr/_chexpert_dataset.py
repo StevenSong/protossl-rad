@@ -7,7 +7,7 @@ import torch
 from ...defines import SPLIT_T, VIEW_T
 from .._utils import validate_label_subset
 from ._base_cxr_dataset import BaseCXRDataset
-from ._chexpertplus_dataset import LABELS
+from ._report_labels import CHEXBERT_LABELS
 
 # the original CheXpert validation (200 studies, majority of 3 radiologists) and test (500 studies, majority of 5) sets,
 # labeled by radiologists reading the images rather than the reports. CheXpert ships them inside the full training
@@ -32,7 +32,7 @@ def get_chexpert_metadata(dataset_path: str) -> pd.DataFrame:
         rel_path = df["Path"].str.replace(VAL_PATH_PREFIX, "val/", regex=False) if split == "val" else df["Path"]
         parts = rel_path.str.removesuffix(".jpg").str.split("/", expand=True)
         assert (parts[0] == split).all(), (split, set(parts[0]))
-        labels = df[LABELS]
+        labels = df[CHEXBERT_LABELS]
         assert labels.notna().all().all() and set(labels.stack()) <= {0.0, 1.0}, (split, set(labels.stack()))
         frames.append(
             pd.DataFrame(
@@ -44,7 +44,7 @@ def get_chexpert_metadata(dataset_path: str) -> pd.DataFrame:
                     # view1_frontal / view2_lateral: only the val table has a view column, the file name has it for both
                     "view_raw": parts[3].str.split("_").str[-1],
                     "rel_path": rel_path,
-                    **{label: labels[label].astype(int) for label in LABELS},
+                    **{label: labels[label].astype(int) for label in CHEXBERT_LABELS},
                 }
             )
         )
@@ -68,9 +68,10 @@ class ChexpertDataset(BaseCXRDataset):
         label_subset: Sequence[str] | None = None,
     ):
         """
-        radiologist image labels (`LABELS`, the CheXpert+ label names and order), always attached. the train split
-        is empty; min_short_edge isn't supported (no image sizes in the metadata, the images are all full resolution)
-        :param label_subset: optional subset of `LABELS` to keep, in this order
+        radiologist image labels (`CHEXBERT_LABELS`, the CheXpert+ label names and order), always attached. the train
+        split is empty; min_short_edge isn't supported (no image sizes in the metadata, the images are all full
+        resolution)
+        :param label_subset: optional subset of `CHEXBERT_LABELS` to keep, in this order
         """
         df = get_chexpert_metadata(dataset_path)
         self._setup(
@@ -84,6 +85,6 @@ class ChexpertDataset(BaseCXRDataset):
             use_cache=use_cache,
             build_cache=build_cache,
         )
-        self.label_names = list(label_subset) if label_subset is not None else list(LABELS)
-        validate_label_subset(self.label_names, LABELS)
+        self.label_names = list(label_subset) if label_subset is not None else list(CHEXBERT_LABELS)
+        validate_label_subset(self.label_names, CHEXBERT_LABELS)
         self.labels = torch.tensor(self._df[self.label_names].to_numpy(), dtype=torch.long)
