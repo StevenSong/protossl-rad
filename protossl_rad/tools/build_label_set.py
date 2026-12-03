@@ -58,6 +58,11 @@ from protossl_rad.datasets.cxr._report_labels import (
 from protossl_rad.defines import METADATA_VERSION
 
 SPLITS = ("train", "val", "test")
+# where the report label export is produced; its manifests record the commit but not the repo
+REPORT_LABELS_UPSTREAM = {
+    "repo": "https://github.com/uc-cdis/label-boosted-RAG-for-RRG",
+    "code": ["src/labrag/labelers/chexbert.py", "src/labrag/stages/labels.py"],
+}
 SECTION_FILES = ("labels.csv", "manifest.json")
 # the rules the labels are derived by, recorded verbatim so a reader needn't find the code
 LABEL_RULES = {
@@ -192,6 +197,7 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str]):
             "report_labels_version": REPORT_LABELS_VERSION,
         },
         "label_rules": LABEL_RULES,
+        "report_labels_upstream": REPORT_LABELS_UPSTREAM,
         "datasets": datasets,
         "counts": counts(images),
         "files": files,

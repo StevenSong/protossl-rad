@@ -26,8 +26,9 @@ repo or an external service.
 ### 1. Report labels (upstream, LaB-RAG)
 
 These are per-study CheXbert labels of the report text, produced by the LaB-RAG project:
-- repo `label-boosted-rag-for-rrg`, branch `revision`
-- labeller code in `src/labrag/labelers/`, stage `src/labrag/stages/labels.py`
+- repo [uc-cdis/label-boosted-RAG-for-RRG](https://github.com/uc-cdis/label-boosted-RAG-for-RRG), branch
+  `revision`
+- labeller code in `src/labrag/labelers/` (CheXbert: `chexbert.py`), stage `src/labrag/stages/labels.py`
 - export at `/shared/gpudata/songs1/labrag-shared/labels/<dataset>/<section>/<labeler>/`
 
 The `chexbert14` labeller is off-the-shelf CheXbert (Smit et al. 2020), using the authors' code, checkpoint and
@@ -46,7 +47,7 @@ Each upstream `manifest.json` records:
 - the hashes of the source files it read
 - the CheXbert and BERT weights, with sha256 and HF revision
 - the CheXbert code commit
-- the LaB-RAG commit (`5487ece` for the `chexbert14` files used here)
+- the LaB-RAG commit: `5487ece` for the `chexbert14` files used here, which is public and on `revision`
 - package versions
 
 That is enough to re-run the upstream stage. The export also has rule-based `devices` and `incidentals` labels
