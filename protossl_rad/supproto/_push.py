@@ -1,0 +1,131 @@
+from collections.abc import Iterable
+from typing import NamedTuple
+
+import torch
+import torch.distributed as dist
+from torch.utils.data import Dataset
+
+from ..prototypes import GreedyMatch, PrototypeBank
+from ._model import SupProto
+
+
+class PushCandidates(NamedTuple):
+    # the best image seen so far per prototype, among images positive for the prototype's label
+    activations: torch.Tensor  # (P,) its activation, -inf if none seen
+    tokens: torch.Tensor  # (P, K, D) its raw (unnormalized) tokens at the matched patches, by subprototype id
+    indices: torch.Tensor  # (P,) its dataset index, -1 if none seen
+    patches: torch.Tensor  # (P, K) its matched patches, by subprototype id
+
+
+class WithIndex(Dataset):
+    # adds the item's index to a dict-returning dataset, so push can record which image each prototype came from
+    def __init__(self, dataset: Dataset):
+        self.dataset = dataset
+
+    def __len__(self) -> int:
+        return len(self.dataset)  # type: ignore[arg-type]
+
+    def __getitem__(self, i: int) -> dict:
+        return {**self.dataset[i], "index": i}
+
+
+def empty_candidates(n_prototypes: int, n_subprototypes: int, dim: int, device: torch.device) -> PushCandidates:
+    return PushCandidates(
+        activations=torch.full((n_prototypes,), float("-inf"), device=device),
+        tokens=torch.zeros(n_prototypes, n_subprototypes, dim, device=device),
+        indices=torch.full((n_prototypes,), -1, dtype=torch.long, device=device),
+        patches=torch.zeros(n_prototypes, n_subprototypes, dtype=torch.long, device=device),
+    )
+
+
+def _pick(old: PushCandidates, new: PushCandidates) -> PushCandidates:
+    # strict improvement, so the earlier candidate wins ties (as ProtoViT's push)
+    better = new.activations > old.activations
+    return PushCandidates(
+        activations=torch.where(better, new.activations, old.activations),
+        tokens=torch.where(better[:, None, None], new.tokens, old.tokens),
+        indices=torch.where(better, new.indices, old.indices),
+        patches=torch.where(better[:, None], new.patches, old.patches),
+    )
+
+
+@torch.no_grad()
+def update_candidates(
+    candidates: PushCandidates,
+    tokens: torch.Tensor,
+    match: GreedyMatch,
+    labels: torch.Tensor,
+    indices: torch.Tensor,
+    prototype_labels: torch.Tensor,
+) -> PushCandidates:
+    """
+    ProtoViT's class-specific push search over one batch: tokens (B, N, D) raw, match = bank(tokens), binary labels
+    (B, L), dataset indices (B,). a prototype only considers images positive for its label
+    """
+    positive = labels[:, prototype_labels].bool()  # (B, P)
+    act = match.activations.float().masked_fill(~positive, float("-inf"))
+    best_act, best_row = act.max(dim=0)  # (P,), the first row on ties
+    proto = torch.arange(act.shape[1], device=act.device)
+    patches = match.patches[best_row, proto]  # (P, K)
+    batch = PushCandidates(
+        activations=best_act,
+        tokens=tokens[best_row[:, None], patches].float(),
+        indices=torch.where(best_act > float("-inf"), indices.to(act.device)[best_row], -1),
+        patches=patches,
+    )
+    return _pick(candidates, batch)
+
+
+def merge_candidates(parts: Iterable[PushCandidates]) -> PushCandidates:
+    # the best candidate per prototype over the parts (e.g. ranks), the first part winning ties
+    parts = iter(parts)
+    out = next(parts)
+    for part in parts:
+        out = _pick(out, part)
+    return out
+
+
+def all_gather_candidates(candidates: PushCandidates) -> PushCandidates:
+    # merge every rank's candidates (DDP: each rank searched its own shard), identical on every rank afterwards
+    if not (dist.is_available() and dist.is_initialized()):
+        return candidates
+    world = dist.get_world_size()
+    gathered = []
+    for t in candidates:
+        bufs = [torch.empty_like(t) for _ in range(world)]
+        dist.all_gather(bufs, t.contiguous())
+        gathered.append(bufs)
+    return merge_candidates(PushCandidates(*fields) for fields in zip(*gathered))
+
+
+@torch.no_grad()
+def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
+    """
+    replace each prototype's subprototypes with the raw tokens they matched in its best image (ProtoViT copies the
+    unnormalized features; the bank normalizes on use). prototypes without any positive image keep their latent
+    vectors. returns the (P,) mask of pushed prototypes
+    """
+    found = candidates.indices >= 0
+    bank.prototypes[found] = candidates.tokens[found].to(bank.prototypes.dtype)
+    return found
+
+
+@torch.no_grad()
+def push_prototypes(model: SupProto, batches: Iterable[dict]) -> tuple[PushCandidates, torch.Tensor]:
+    """
+    push over batches of {"image", "label", "index"} (un-augmented images; under DDP each rank passes its own shard),
+    then gathered over ranks and applied to model.bank. returns the candidates (provenance for visualization) and
+    the pushed mask
+    """
+    device = model.prototype_labels.device
+    bank = model.bank
+    candidates = empty_candidates(bank.n_prototypes, bank.n_subprototypes, bank.dim, device)
+    for batch in batches:
+        images = batch["image"].to(device, non_blocking=True)
+        tokens = model.tokens(images)
+        match = bank(tokens, model.grid_size(images))
+        candidates = update_candidates(
+            candidates, tokens, match, batch["label"].to(device), batch["index"], model.prototype_labels
+        )
+    candidates = all_gather_candidates(candidates)
+    return candidates, apply_push(bank, candidates)
