@@ -108,6 +108,15 @@ class _Run:
         with open(self.metrics_file, "a") as f:
             f.write(json.dumps(record) + "\n")
 
+    def memory(self) -> dict:
+        # this rank's peak GPU memory so far, in GiB (allocated by tensors; reserved includes the caching allocator)
+        if self.device.type != "cuda":
+            return {}
+        return {
+            "max_mem_allocated_gib": torch.cuda.max_memory_allocated(self.device) / 2**30,
+            "max_mem_reserved_gib": torch.cuda.max_memory_reserved(self.device) / 2**30,
+        }
+
     def loader(self, dataset: Dataset, *, shuffle: bool, sampler=None) -> DataLoader:
         workers = self.config.num_workers
         return DataLoader(
@@ -283,6 +292,7 @@ def train(
                             **dict(zip(["loss", *terms], mean.tolist())),
                             **{f"lr_{g['name']}": g["lr"] for g in optimizer.param_groups},
                             "images_per_s": window_iters * run.world * config.batch_size_per_gpu / elapsed,
+                            **run.memory(),
                             "elapsed_s": time.time() - start,
                         }
                     )
@@ -354,6 +364,7 @@ def train(
         "n_prototypes": model.bank.n_prototypes,
         "mean_activation": float(candidates.activations[pushed].mean()) if n_pushed else math.nan,
         "push_s": time.time() - push_start,
+        **run.memory(),
     }
     record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
     if val_dataset is not None:
