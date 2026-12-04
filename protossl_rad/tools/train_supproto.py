@@ -55,7 +55,7 @@ def init_distributed() -> torch.device:
         dist.init_process_group("nccl", device_id=torch.device("cuda", local))
     elif int(os.environ.get("SLURM_NTASKS", "1")) > 1:
         if int(os.environ["SLURM_JOB_NUM_NODES"]) != 1:
-            raise RuntimeError("one node only: this repo's NCCL can't keep multi-node rings on one rail")
+            raise RuntimeError("one node only (see slurm/train_supproto.sh)")
         local = int(os.environ["SLURM_LOCALID"])
         torch.cuda.set_device(local)
         port = 20000 + int(os.environ["SLURM_JOB_ID"]) % 20000

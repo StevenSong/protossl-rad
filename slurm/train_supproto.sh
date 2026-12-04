@@ -7,8 +7,8 @@
 #     --dataset chexpertplus <root> --dataset mimic-cxr <root> --dataset rexgradient <root> \
 #     --pretrained <dinov2_vitb14_pretrain.pth> --pretrained-sha256 <sha256> [other train_supproto options]
 #
-# One node only: across nodes, NCCL rings that cross rails hang, and this repo's NCCL (torch 2.7.0) is older than
-# the 2.30.7 dinov2-protossl's whole-node workaround needs. --output-dir is set here: node-local
+# One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole nodes) of
+# dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here: node-local
 # ~/protossl-rad-run/train/<job-id>/. When training ends, the metrics, both exports and the push provenance are
 # published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/.
 set -euo pipefail
