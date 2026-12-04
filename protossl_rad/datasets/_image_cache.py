@@ -105,6 +105,13 @@ class CachedImages:
         return self.shape[0]
 
 
+def default_cache_workers() -> int:
+    # half the CPUs: of the node, or in a Slurm job its --cpus-per-task share (Slurm doesn't confine jobs, so the
+    # node's count would take other jobs' CPUs)
+    cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 2)
+    return max(1, cpus // 2)
+
+
 def load_cached_images(
     *,  # enforce kwargs
     name: str,
@@ -142,7 +149,7 @@ def load_cached_images(
                 src_paths=src_paths,
                 cache_paths=cache_paths,
                 reader=reader,
-                num_workers=num_workers or max(1, (os.cpu_count() or 2) // 2),
+                num_workers=num_workers or default_cache_workers(),
             )
         # the marker only speeds up later inits, so a read-only cache (e.g. a shared mount) is fine
         try:

@@ -5,6 +5,7 @@ from torch.utils.data import ConcatDataset
 
 from ...defines import SPLIT_T, VIEW_T
 from ._base_cxr_dataset import BaseCXRDataset
+from ._brax_dataset import BraxDataset
 from ._chexpert_dataset import ChexpertDataset
 from ._chexpertplus_dataset import ChexpertPlusDataset
 from ._cxr_image_io import read_cxr_image, to_uint8_gray
@@ -15,6 +16,7 @@ from ._report_labels import CHEXBERT_LABELS, combine_sections, encode_report_lab
 from ._rexgradient_dataset import RexGradientDataset
 
 DATASETS: dict[str, Type[BaseCXRDataset]] = {
+    "brax": BraxDataset,
     "chexpert": ChexpertDataset,
     "chexpertplus": ChexpertPlusDataset,
     "mimic-cxr": MimicCXRDataset,
@@ -23,7 +25,7 @@ DATASETS: dict[str, Type[BaseCXRDataset]] = {
 # used for self-supervised pretraining, downstream datasets must never be added here
 PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient"]
 # downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
-DOWNSTREAM_DATASETS: list[str] = []
+DOWNSTREAM_DATASETS: list[str] = ["brax"]
 # pretraining defaults: frontal views only, and drop images smaller than a 518px global crop (only ReXGradient has
 # such images, MIMIC-CXR and CheXpert+ are all >= 695px)
 PRETRAIN_VIEWS: tuple[VIEW_T, ...] = ("frontal",)

@@ -87,4 +87,4 @@ class ChexpertDataset(BaseCXRDataset):
         )
         self.label_names = list(label_subset) if label_subset is not None else list(CHEXBERT_LABELS)
         validate_label_subset(self.label_names, CHEXBERT_LABELS)
-        self.labels = torch.tensor(self._df[self.label_names].to_numpy(), dtype=torch.long)
+        self.labels = torch.tensor(self._df[self.label_names].to_numpy(copy=True), dtype=torch.long)

@@ -28,7 +28,7 @@ class ToyDownstream(torch.utils.data.Dataset):
     # and negatives, one unknown label
     name = "toy-downstream"
 
-    def __init__(self, *, dataset_path, split, views=None, transform=None, unknown=True):
+    def __init__(self, *, dataset_path, split, views=None, transform=None, unknown=True, label_subset=None):
         n, seed = SPLITS[split]
         gen = torch.Generator().manual_seed(seed)
         self.pixels = torch.randint(0, 256, (n, 56, 56), generator=gen, dtype=torch.uint8)
@@ -37,6 +37,9 @@ class ToyDownstream(torch.utils.data.Dataset):
         if unknown:
             self.labels[2, 0] = UNKNOWN_LABEL
         self.label_names = list(LABELS)
+        if label_subset is not None:
+            self.labels = self.labels[:, [LABELS.index(label) for label in label_subset]]
+            self.label_names = list(label_subset)
         self.source_ids = torch.arange(n) // 2
         self._df = pd.DataFrame({"image_id": [f"{split}-{i}" for i in range(n)]})
         self.transform = transform
@@ -279,3 +282,21 @@ def test_learn_prototypes_supervised_from_an_export(tmp_path, toy_downstream, mo
     monkeypatch.setattr(trainer, "DINOV2_PREPROCESSING", {**PREPROCESSING, "image_size": 518})
     with pytest.raises(ValueError, match="preprocessing"):
         learn_from(assigned, tmp_path / "c")
+
+
+def test_label_subset(tmp_path, toy_downstream):
+    source = make_source_export(tmp_path / "source.pth")
+    subset = ["--label-subset", "c", "a", "--n-prototypes-per-label", "2"]
+    assigned = stage("learn-prototype-assignments", tmp_path / "assign", source, toy_downstream, *subset)
+    assignment = torch.load(tmp_path / "assign" / "assignment.pt", weights_only=True)
+    assert assignment["label_names"] == ["c", "a"] and assignment["selected_indices_by_class"].shape == (2, 2)
+    meta = load_pretrained(assigned[0])[2]["meta"]
+    assert meta["label_names"] == ["c", "a"] and meta["label_subset"] == ["c", "a"]
+    # the projection checks the bank's labels against the data's
+    with pytest.raises(ValueError, match="has labels"):
+        stage("project-prototypes-supervised", tmp_path / "project", assigned, toy_downstream)
+    stage("project-prototypes-supervised", tmp_path / "project2", assigned, toy_downstream, "--label-subset", "c", "a")
+    with pytest.raises(ValueError, match="--label-subset is for a downstream dataset"):
+        argv = "--pipeline-stage compute-embeddings --output-dir x --pretrained-weights w --pretrained-weights-sha256 s"
+        argv += " --label-set ls --label-set-sha256 h --dataset mimic-cxr m --label-subset a"
+        trainer.Data(trainer.parse_args(argv.split()))
