@@ -328,6 +328,7 @@ def train(
             prototypes=model.bank.prototypes,
             vit=vit_config,
             radius=model.bank.radius,
+            tie_tolerance=model.bank.tie_tolerance,
             preprocessing=preprocessing,
             meta={
                 **meta,

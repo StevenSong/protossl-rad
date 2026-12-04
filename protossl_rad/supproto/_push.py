@@ -1,3 +1,4 @@
+import itertools
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -7,6 +8,10 @@ from torch.utils.data import Dataset
 
 from ..prototypes import GreedyMatch, PrototypeBank
 from ._model import SupProto
+
+# a pushed bank's greedy_match tie tolerance: a pushed prototype's subprototypes have cosine 1 to their source patches
+# up to numerical noise, far below the gaps between genuinely different candidates
+TIE_TOLERANCE = 1e-4
 
 
 class PushCandidates(NamedTuple):
@@ -98,6 +103,30 @@ def all_gather_candidates(candidates: PushCandidates) -> PushCandidates:
     return merge_candidates(PushCandidates(*fields) for fields in zip(*gathered))
 
 
+def chain_order(patches: torch.Tensor, width: int, radius: int) -> torch.Tensor:
+    """
+    (P, K) flat patch indices (row-major, grid width `width`) per subprototype -> (P, K) the first ordering, in
+    lexicographic order of the permutations, whose consecutive patches are within `radius` of each other (Chebyshev),
+    i.e. one greedy_match could select them in. every greedy match has one, its own selection order
+    """
+    perms = torch.tensor(list(itertools.permutations(range(patches.shape[1]))), device=patches.device)  # (M, K)
+    ordered = patches[:, perms]  # (P, M, K)
+    rows, cols = ordered // width, ordered % width
+    step = torch.maximum((rows[..., 1:] - rows[..., :-1]).abs(), (cols[..., 1:] - cols[..., :-1]).abs())
+    chain = (step <= radius).all(dim=-1)  # (P, M)
+    if not chain.any(dim=-1).all():
+        raise ValueError("matched patches that no greedy match could select")
+    return perms[chain.int().argmax(dim=-1)]
+
+
+def chain_ordered(candidates: PushCandidates, order: torch.Tensor) -> PushCandidates:
+    # renumber each prototype's subprototypes: new subprototype j is old subprototype order[p, j]
+    return candidates._replace(
+        tokens=candidates.tokens.gather(1, order[..., None].expand_as(candidates.tokens)),
+        patches=candidates.patches.gather(1, order),
+    )
+
+
 @torch.no_grad()
 def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
     """
@@ -112,25 +141,38 @@ def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
 
 @torch.no_grad()
 def push_prototypes(
-    model: SupProto, batches: Iterable[dict], autocast_dtype: torch.dtype | None = None
+    model: SupProto,
+    batches: Iterable[dict],
+    autocast_dtype: torch.dtype | None = None,
+    tie_tolerance: float | None = TIE_TOLERANCE,
 ) -> tuple[PushCandidates, torch.Tensor]:
     """
     push over batches of {"image", "label", "index"} (un-augmented images; under DDP each rank passes its own shard),
     then gathered over ranks and applied to model.bank. returns the candidates (provenance for visualization) and
     the pushed mask. autocast_dtype: run the backbone under autocast at this dtype; the tokens are matched and
-    copied in float32 either way, so the pushed prototypes are the tokens at full precision
+    copied in float32 either way, so the pushed prototypes are the tokens at full precision.
+    each prototype's subprototypes are renumbered along their patch chain (chain_order; the activation and the bank
+    losses don't depend on the numbering) and the bank then matches with tie_tolerance, so a pushed prototype matches
+    its source patches again (see greedy_match). the matching during the search itself is the bank's own
     """
     device = model.prototype_labels.device
     bank = model.bank
     candidates = empty_candidates(bank.n_prototypes, bank.n_subprototypes, bank.dim, device)
+    grid = None
     for batch in batches:
         images = batch["image"].to(device, non_blocking=True)
         with torch.autocast(device.type, dtype=autocast_dtype or torch.float32, enabled=autocast_dtype is not None):
             tokens = model.tokens(images)
         tokens = tokens.float()
-        match = bank(tokens, model.grid_size(images))
+        grid = model.grid_size(images)
+        match = bank(tokens, grid)
         candidates = update_candidates(
             candidates, tokens, match, batch["label"].to(device), batch["index"], model.prototype_labels
         )
+    if grid is None:
+        raise ValueError("push got no images")
     candidates = all_gather_candidates(candidates)
-    return candidates, apply_push(bank, candidates)
+    candidates = chain_ordered(candidates, chain_order(candidates.patches, grid[1], bank.radius))
+    pushed = apply_push(bank, candidates)
+    bank.tie_tolerance = tie_tolerance
+    return candidates, pushed

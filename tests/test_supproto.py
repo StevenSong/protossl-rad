@@ -14,7 +14,13 @@ from protossl_rad.supproto import (
     push_prototypes,
     supproto_losses,
 )
-from protossl_rad.supproto._push import empty_candidates, merge_candidates, update_candidates
+from protossl_rad.supproto._push import (
+    TIE_TOLERANCE,
+    chain_order,
+    empty_candidates,
+    merge_candidates,
+    update_candidates,
+)
 
 VIT = {"img_size": 56, "patch_size": 14, "embed_dim": 32, "depth": 2, "num_heads": 4, "layerscale": 1e-5}
 N_LABELS, PPL, K = 3, 2, 4
@@ -290,12 +296,18 @@ def test_push_brute_force():
         best = int(act.argmax())
         assert pushed[p] and candidates.indices[p] == best
         torch.testing.assert_close(candidates.activations[p], act[best])
-        torch.testing.assert_close(model.bank.prototypes[p], tokens[best, match.patches[best, p]])
+        # the matched patches' tokens, subprototypes renumbered along their chain
+        assert sorted(candidates.patches[p].tolist()) == sorted(match.patches[best, p].tolist())
+        torch.testing.assert_close(model.bank.prototypes[p], tokens[best, candidates.patches[p]])
+        rows, cols = candidates.patches[p] // 4, candidates.patches[p] % 4
+        assert (torch.maximum(rows.diff().abs(), cols.diff().abs()) <= 1).all()
 
-    # each pushed prototype now matches its own patches exactly on its source image
+    # each pushed prototype now matches its own patches exactly on its source image, subprototype by subprototype
+    assert model.bank.tie_tolerance == TIE_TOLERANCE
     after = model.bank(tokens, (4, 4))
-    rows = candidates.indices[pushed]
-    torch.testing.assert_close(after.activations[rows, pushed.nonzero().squeeze(1)], torch.ones(int(pushed.sum())))
+    rows, protos = candidates.indices[pushed], pushed.nonzero().squeeze(1)
+    torch.testing.assert_close(after.activations[rows, protos], torch.ones(int(pushed.sum())))
+    assert torch.equal(after.patches[rows, protos], candidates.patches[pushed])
 
 
 @torch.no_grad()
@@ -319,3 +331,32 @@ def test_push_shards_merge_to_single_pass():
     merged = merge_candidates([search(indices[0::2]), search(indices[1::2])])
     for a, b in zip(single, merged):
         torch.testing.assert_close(a, b)
+
+
+def test_chain_order():
+    # width 5. a chain given scrambled: (0,0) (0,1) (1,2) (2,2) as subprototypes 2, 0, 3, 1
+    patches = torch.tensor([[1, 12, 0, 7], [0, 1, 2, 3], [6, 6, 6, 6]])
+    order = chain_order(patches, width=5, radius=1)
+    assert order[1].tolist() == [0, 1, 2, 3]  # already a chain: kept
+    assert order[2].tolist() == [0, 1, 2, 3]  # unpushed (all the same patch): kept
+    chained = patches[0, order[0]]
+    assert sorted(order[0].tolist()) == [0, 1, 2, 3]
+    rows, cols = chained // 5, chained % 5
+    assert (torch.maximum(rows.diff().abs(), cols.diff().abs()) <= 1).all()
+    with pytest.raises(ValueError, match="no greedy match"):
+        chain_order(torch.tensor([[0, 2, 4, 20]]), width=5, radius=1)  # no two of them adjacent
+    assert chain_order(torch.tensor([[0, 2, 4, 20]]), width=5, radius=4).tolist() == [[0, 1, 2, 3]]
+
+
+@torch.no_grad()
+def test_push_renumbering_keeps_activations_on_other_images():
+    # the activation is a mean over subprototypes, so renumbering alone changes no image's activation
+    model = make_model()
+    data = ToyImages(9)
+    loader = torch.utils.data.DataLoader(WithIndex(data), batch_size=4)
+    push_prototypes(model, loader, tie_tolerance=None)
+    tokens = model.tokens(data.images)
+    before = model.bank(tokens, (4, 4)).activations
+    perm = torch.stack([torch.randperm(K) for _ in range(model.bank.n_prototypes)])
+    model.bank.prototypes.copy_(model.bank.prototypes.gather(1, perm[..., None].expand_as(model.bank.prototypes)))
+    torch.testing.assert_close(model.bank(tokens, (4, 4)).activations, before)

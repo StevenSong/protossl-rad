@@ -20,6 +20,7 @@ from protossl_rad.downstream import (
 from protossl_rad.models import VisionTransformer
 from protossl_rad.probing import average_precision
 from protossl_rad.prototypes import PrototypeBank
+from protossl_rad.supproto._push import TIE_TOLERANCE
 
 VIT = {"img_size": 56, "patch_size": 14, "embed_dim": 32, "depth": 2, "num_heads": 4, "layerscale": 1e-5}
 N_LABELS, K = 3, 4
@@ -313,8 +314,11 @@ def test_run_frozen_end_to_end(tmp_path):
     assert report["push"]["pushed"] == 6
 
     # each pushed prototype is its source image's tokens at the matched patches, from an image positive for the
-    # prototype's label (the unknown label of image 2 doesn't count). re-matching needn't reproduce that match: the
-    # greedy chain only searches around the last selected patch and may start at any of the K tied subprototypes
+    # prototype's label (the unknown label of image 2 doesn't count), and with the push's tie tolerance it matches
+    # those patches again there
+    assert saved["tie_tolerance"] == TIE_TOLERANCE and report["push"]["tie_tolerance"] == TIE_TOLERANCE
+    assert report["push"]["source_reproduced"] == 1.0
+    assert report["push"]["source_activation_min"] == pytest.approx(1.0, abs=1e-5)
     push = saved["push"]
     train = datasets["train"]
     model = assigned_supproto(vit, bank, indices)
@@ -330,3 +334,9 @@ def test_run_frozen_end_to_end(tmp_path):
     assert report["meta"] == {"objective": "toy"}
     assert set(report["probe"]["parts"]) == {"test"}
     assert torch.load(tmp_path / "probs.pt", weights_only=True)["test"].shape == (10, 3)
+
+
+def test_assigned_supproto_matches_as_its_source():
+    vit, bank = make_backbone_and_bank()
+    bank.tie_tolerance = 1e-4
+    assert assigned_supproto(vit, bank, torch.arange(12).view(3, 4)).bank.tie_tolerance == 1e-4

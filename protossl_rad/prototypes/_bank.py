@@ -19,7 +19,8 @@ class PrototypeBank(nn.Module):
     """
     P prototypes of K subprototypes each, compared to patch tokens by cosine similarity and greedily matched to
     adjacent patches (ProtoViT). activations are the MEAN over subprototypes, so they lie in [-1, 1]
-    (ProtoViT sums, [-K, K]). no learnable slot pruning
+    (ProtoViT sums, [-K, K]). no learnable slot pruning.
+    tie_tolerance: greedy_match's, None (ProtoViT's exact argmax) except for a pushed bank (see supproto push)
     """
 
     def __init__(
@@ -30,6 +31,7 @@ class PrototypeBank(nn.Module):
         dim: int,
         radius: int = 1,
         chunk_size: int | None = None,
+        tie_tolerance: float | None = None,
     ):
         super().__init__()
         self.n_prototypes = n_prototypes
@@ -37,6 +39,7 @@ class PrototypeBank(nn.Module):
         self.dim = dim
         self.radius = radius
         self.chunk_size = chunk_size
+        self.tie_tolerance = tie_tolerance
         # check_feasible needs a grid, the smallest one that could work tells us if K and radius are compatible at all
         check_feasible((radius + 1, radius + 1), n_subprototypes, radius)
         self.prototypes = nn.Parameter(torch.empty(n_prototypes, n_subprototypes, dim))
@@ -62,6 +65,7 @@ class PrototypeBank(nn.Module):
             grid_size,
             radius=self.radius,
             chunk_size=self.chunk_size,
+            tie_tolerance=self.tie_tolerance,
         )
 
     def anchored(
@@ -87,6 +91,7 @@ class PrototypeBank(nn.Module):
             anchors=anchors,
             grad_mask=grad_mask,
             chunk_size=self.chunk_size,
+            tie_tolerance=self.tie_tolerance,
         )
 
     def coherence_loss(self, margin: float = 0.0) -> torch.Tensor:

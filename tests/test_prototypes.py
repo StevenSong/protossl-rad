@@ -349,3 +349,49 @@ def test_half_precision_runs():
     match = bank(feats, (3, 3))
     assert match.activations.dtype == torch.float16
     assert torch.isfinite(match.activations).all()
+
+
+def chain_case():
+    # a pushed prototype on its source image: 4 subprototypes copied from a row of 4 adjacent patches (row 0, columns
+    # 0-3 of a 3x6 grid, numbered along the row), cosine 1 up to tiny noise. the noise makes subprototype 2 the exact
+    # argmax and 3 its best neighbor, from where column 1 is out of reach
+    gen = torch.Generator().manual_seed(0)
+    tokens = F.normalize(torch.randn(1, 18, 64, generator=gen), dim=-1)
+    protos = tokens[0, :4].clone()
+    for k, eps in {0: 3e-6, 1: 2e-6, 3: 1e-6}.items():
+        d = torch.randn(64, generator=gen)
+        d -= (d @ protos[k]) * protos[k]
+        protos[k] = F.normalize(protos[k] + (2 * eps) ** 0.5 * F.normalize(d, dim=0), dim=0)  # cos 1 - eps
+    return tokens, protos[None]
+
+
+def test_tie_tolerance_reproduces_a_pushed_chain():
+    tokens, protos = chain_case()
+    exact = greedy_match(tokens, protos, (3, 6), radius=1)
+    assert exact.activations.item() < 0.9  # stranded: 2 -> 3, then column 1 isn't next to column 3
+    tied = greedy_match(tokens, protos, (3, 6), radius=1, tie_tolerance=1e-4)
+    assert tied.patches[0, 0].tolist() == [0, 1, 2, 3]
+    assert tied.activations.item() == pytest.approx(1.0, abs=1e-5)
+
+
+def test_tie_tolerance_changes_nothing_without_near_ties():
+    for h, w, k, radius in [(4, 5, 4, 1), (5, 5, 3, 1), (6, 6, 9, 2)]:
+        tokens, protos = random_inputs(3, h, w, 7, k, 16, seed=h * w + k)
+        exact = greedy_match(tokens, protos, (h, w), radius=radius)
+        tied = greedy_match(tokens, protos, (h, w), radius=radius, tie_tolerance=1e-12)
+        assert torch.equal(exact.patches, tied.patches)
+        rows = torch.tensor([0, 1, 2, 2])
+        anchors = torch.tensor([0, 3, 7, h * w - 1])
+        a = greedy_match(tokens, protos, (h, w), radius=radius, rows=rows, anchors=anchors)
+        b = greedy_match(tokens, protos, (h, w), radius=radius, rows=rows, anchors=anchors, tie_tolerance=1e-12)
+        assert torch.equal(a.patches, b.patches)
+
+
+def test_bank_passes_tie_tolerance():
+    tokens, protos = chain_case()
+    bank = PrototypeBank(n_prototypes=1, n_subprototypes=4, dim=64, tie_tolerance=1e-4)
+    with torch.no_grad():
+        bank.prototypes.copy_(protos)
+    assert bank(tokens, (3, 6)).activations.item() == pytest.approx(1.0, abs=1e-5)
+    bank.tie_tolerance = None
+    assert bank(tokens, (3, 6)).activations.item() < 0.9

@@ -40,6 +40,15 @@ def neighbor_table(h: int, w: int, radius: int, device: torch.device) -> tuple[t
     return idx.to(device), valid.to(device)
 
 
+def _pick_subprototype(best: torch.Tensor, tie_tolerance: float | None) -> torch.Tensor:
+    # (..., K) each subprototype's best similarity -> (...,) the step's subprototype: the argmax, or with a tolerance
+    # the lowest-numbered one within it of the best (used / unavailable subprototypes are -inf, never within it)
+    if tie_tolerance is None:
+        return best.argmax(dim=-1)
+    near = best >= best.amax(dim=-1, keepdim=True) - tie_tolerance
+    return near.int().argmax(dim=-1)  # the first True
+
+
 @torch.no_grad()
 def _select(
     sims: torch.Tensor,
@@ -47,12 +56,15 @@ def _select(
     anchors: torch.Tensor | None,
     neighbors: torch.Tensor,
     neighbors_valid: torch.Tensor,
+    tie_tolerance: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     ProtoViT greedy matching. sims (B, N, P, K); each query q matches every prototype on image rows[q].
     step 1 takes the best (patch, subprototype) pair over the whole image, or with anchors the best subprototype
     at patch anchors[q]. every later step takes the best unused subprototype on an unused patch in the window
-    around the last selected patch. returns (Q, P, K) patch and subprototype indices in selection order
+    around the last selected patch. returns (Q, P, K) patch and subprototype indices in selection order.
+    tie_tolerance: each step takes the lowest-numbered subprototype whose best similarity is within this of the
+    step's best, on its best patch (None: ProtoViT's exact argmax)
     """
     n_queries = rows.shape[0]
     _, _, n_protos, n_sub = sims.shape
@@ -62,10 +74,10 @@ def _select(
         # one query per image (rows is arange). best patch per subprototype, then best subprototype (same order as
         # ProtoViT, so ties break the same way)
         best_per_sub, best_patch_per_sub = sims.max(dim=1)  # (Q, P, K)
-        sub = best_per_sub.argmax(dim=-1)  # (Q, P)
+        sub = _pick_subprototype(best_per_sub, tie_tolerance)  # (Q, P)
         patch = best_patch_per_sub.gather(-1, sub[..., None]).squeeze(-1)
     else:
-        sub = sims[rows, anchors].argmax(dim=-1)  # (Q, P)
+        sub = _pick_subprototype(sims[rows, anchors], tie_tolerance)  # (Q, P)
         patch = anchors[:, None].expand(n_queries, n_protos)
 
     patches, subs = [patch], [sub]
@@ -78,9 +90,15 @@ def _select(
             free &= window != prev[..., None]
         cand = sims[rows[:, None, None], window, proto_idx[None, :, None]]  # (Q, P, W, K)
         cand = cand.masked_fill(~free[..., None] | sub_used[:, :, None, :], float("-inf"))
-        flat = cand.flatten(2).argmax(dim=-1)
-        sub = flat % n_sub
-        patch = window.gather(-1, (flat // n_sub)[..., None]).squeeze(-1)
+        if tie_tolerance is None:
+            flat = cand.flatten(2).argmax(dim=-1)
+            sub = flat % n_sub
+            patch = window.gather(-1, (flat // n_sub)[..., None]).squeeze(-1)
+        else:
+            best_per_sub, best_cell_per_sub = cand.max(dim=2)  # (Q, P, K)
+            sub = _pick_subprototype(best_per_sub, tie_tolerance)
+            cell = best_cell_per_sub.gather(-1, sub[..., None])
+            patch = window.gather(-1, cell).squeeze(-1)
         patches.append(patch)
         subs.append(sub)
         sub_used.scatter_(-1, sub[..., None], True)
@@ -97,6 +115,7 @@ def greedy_match(
     anchors: torch.Tensor | None = None,
     grad_mask: torch.Tensor | None = None,
     chunk_size: int | None = None,
+    tie_tolerance: float | None = None,
 ) -> GreedyMatch:
     """
     tokens (B, N, D) and prototypes (P, K, D), both already L2-normalized; N = h * w patches in row-major order.
@@ -107,6 +126,11 @@ def greedy_match(
     the token nor the prototype gets gradient from it). they still take part in the search.
     chunk_size: number of prototypes matched at once. the (B, N, chunk, K) similarity tensor is the peak memory
     in forward and (per chunk) in backward
+    tie_tolerance: similarities within this of a step's best count as tied, and the lowest-numbered subprototype
+    wins. a pushed prototype, its subprototypes numbered along their patch chain (supproto push), then matches its
+    source patches again: there all its subprototypes tie at cosine 1, and the exact argmax lets numerical noise pick
+    a start mid-chain, from which the window around the last patch can't reach the rest. None: ProtoViT's exact
+    argmax, as in training
     """
     n_images, n_patches, dim = tokens.shape
     n_protos, n_sub, _ = prototypes.shape
@@ -127,7 +151,7 @@ def greedy_match(
         chunk = prototypes[start : start + chunk_size]
         n_chunk = chunk.shape[0]
         sims = (flat_tokens @ chunk.reshape(n_chunk * n_sub, dim).T).view(n_images, n_patches, n_chunk, n_sub)
-        patch_idx, sub_idx = _select(sims.detach(), rows, anchors, neighbors, neighbors_valid)
+        patch_idx, sub_idx = _select(sims.detach(), rows, anchors, neighbors, neighbors_valid, tie_tolerance)
 
         # reorder by subprototype id, then gather only the matched similarities with grad so backward never needs
         # the full similarity tensor

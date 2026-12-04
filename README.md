@@ -52,7 +52,7 @@ rila there; both run the same steps here):
 2. per (prototype, label), a robust effect size of the activations on positive vs negative images (trimmed means,
    winsorized stds, negatives resampled to the positives' count, 10 repeats). Then the assignment of 14 prototypes per
    label, each prototype to at most one label, that maximizes the summed effect size;
-3. a class-restricted push of the assigned prototypes onto the training images;
+3. a class-restricted push of the assigned prototypes onto the training images (see the push note below);
 4. a logistic regression probe on the pushed prototypes' activations (L2 picked by val macro AUROC), scored on test:
    AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
 
@@ -64,6 +64,15 @@ The job publishes `report.json`, `assigned_bank.pt` (source prototype ids per la
 and after the push, push provenance), `probs.pt` and `features.pt` to
 `/shared/gpudata/songs1/protossl-rad-shared/downstream/<job-id>/`. Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (none yet).
+
+### Matching after a push
+
+A pushed prototype's subprototypes all have cosine 1 to their source patches, so ProtoViT's greedy matching ties
+there, and numerical noise can start the chain mid-way and strand the rest (the window only follows the last patch).
+So the push (SupProto MCR's and the downstream one) renumbers each prototype's subprototypes along its patch chain, and
+a pushed bank matches with a tie tolerance (1e-4: within it, the lowest-numbered subprototype wins). Each pushed
+prototype then matches its source patches again. Training, and every bank that hasn't been pushed, matches exactly as
+ProtoViT. Post-push exports record the tolerance (`prototype_bank.tie_tolerance`).
 
 ## Environment
 

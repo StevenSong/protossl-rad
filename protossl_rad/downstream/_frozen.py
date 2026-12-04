@@ -18,6 +18,8 @@ from ..supproto import SupProto, WithIndex, push_prototypes
 from ._assign import Assignment, assign_prototypes
 
 PARTS = ("train", "val", "test")
+# a pushed prototype reproduces its push match when its activation on the source image is within this of 1
+REPRODUCED = 1e-3
 
 
 def preprocessing_transform(preprocessing: dict) -> transforms.Compose:
@@ -64,8 +66,8 @@ def assigned_supproto(
 ) -> SupProto:
     """
     a SupProto whose label l owns the source bank's prototypes indices[l] (C, K), in that order (ProtoSSL's
-    PrototypeAssigner.convert_to_proto_classifier). shares the backbone; its last layer is ProtoViT's class
-    connections, unused by the frozen probe
+    PrototypeAssigner.convert_to_proto_classifier), matched as the source bank (its tie_tolerance). shares the
+    backbone; its last layer is ProtoViT's class connections, unused by the frozen probe
     """
     n_labels, n_per_label = indices.shape
     model = SupProto(
@@ -77,6 +79,7 @@ def assigned_supproto(
         chunk_size=chunk_size,
     )
     model.bank.prototypes.copy_(bank.prototypes[indices.flatten().to(bank.prototypes.device)])
+    model.bank.tie_tolerance = bank.tie_tolerance
     return model
 
 
@@ -221,6 +224,7 @@ def run_frozen(
             "association": assignment.association,
             "prototypes_assigned": assigned,
             "prototypes_pushed": model.bank.prototypes.detach().cpu().clone(),
+            "tie_tolerance": model.bank.tie_tolerance,
             "push": {k: v.cpu() for k, v in candidates._asdict().items()},
         },
         os.path.join(output_dir, "assigned_bank.pt"),
@@ -244,6 +248,8 @@ def run_frozen(
     )
     _save(probs, os.path.join(output_dir, "probs.pt"))
 
+    # each pushed prototype on its own source image: 1 when the match reproduces the pushed patches
+    source = features["train"]["activations"][candidates.indices.cpu()[pushed.cpu()], pushed.cpu().nonzero()[:, 0]]
     chosen = assignment.association.gather(0, assignment.indices.T)  # (K, C) effect sizes of the assigned prototypes
     report = {
         "meta": dict(meta or {}),
@@ -268,6 +274,9 @@ def run_frozen(
         "push": {
             "pushed": int(pushed.sum()),
             "activation_median": float(candidates.activations[pushed].median()) if pushed.any() else None,
+            "tie_tolerance": model.bank.tie_tolerance,
+            "source_activation_min": float(source.min()) if len(source) else None,
+            "source_reproduced": float((source >= 1 - REPRODUCED).float().mean()) if len(source) else None,
         },
         "probe": probe_report,
     }
