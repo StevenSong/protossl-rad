@@ -32,6 +32,9 @@ export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export OMP_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2)) OPENBLAS_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2))
 # CUDA device indices = nvidia-smi indices = Slurm's CUDA_VISIBLE_DEVICES (PCI bus order).
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
+# No IB on one node: with the rail NICs visible, NCCL counts each NVLink pair as its own node (NVIDIA/nccl#2345) and
+# from 2.31 routes the hop between the pairs from one rail's NIC to the other's, which aren't connected.
+export NCCL_IB_DISABLE=1
 # NCCL flight recorder: on a collective timeout every rank dumps its recent collectives, the only record of which
 # collective each rank was in. outside the output dir, which train_supproto requires to be empty
 traces=$out.nccl-traces
