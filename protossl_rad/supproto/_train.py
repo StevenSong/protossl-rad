@@ -1,0 +1,366 @@
+"""
+SupProto pretraining (the ProtoViT arm of the MCR comparison): ProtoViT's warm and joint stages on binary multi-label
+targets, then one class-restricted push over the training images, exporting the bank before and after the push.
+ProtoViT's slots stage (no slots here) and last-layer stage are not run: downstream trains its own classifier on the
+transferred bank.
+"""
+
+import json
+import math
+import os
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+
+import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
+from torch.utils.data import DataLoader, Dataset, DistributedSampler, Subset
+
+from ..models import make_export
+from ..tools.linear_probe import auroc
+from ._losses import LossWeights, multilabel_cross_entropy, supproto_losses
+from ._model import SupProto
+from ._optim import param_groups
+from ._push import WithIndex, push_prototypes
+
+AUTOCAST_DTYPES = {"bfloat16": torch.bfloat16, "float16": torch.float16}
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    # ProtoViT trains 5 warm + 10 joint epochs, stepping the joint lr x0.1 after 5 of them. the defaults keep those
+    # proportions over ProtoSSL MCR's 50 epochs at its global batch of 320 (4 GPUs x 80)
+    warm_epochs: int = 17
+    joint_epochs: int = 33
+    joint_lr_step_epochs: int = 17  # StepLR step_size, stepped after every joint epoch as ProtoViT
+    joint_lr_gamma: float = 0.1
+    batch_size_per_gpu: int = 80
+    num_workers: int = 16
+    seed: int = 0
+    weights: LossWeights = field(default_factory=LossWeights)
+    pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
+    autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
+    log_every: int = 50
+    max_batches: int | None = None  # smoke tests: caps the batches of every epoch, validation and the push
+
+
+def label_pos_weight(labels: torch.Tensor) -> torch.Tensor:
+    # (N, L) binary -> (L,) n_neg / n_pos, as ProtoSSL's ECG PrototypeSupervisor
+    pos = labels.sum(dim=0).double()
+    if (pos == 0).any():
+        raise ValueError("every label needs a positive training image for its pos_weight")
+    return ((labels.shape[0] - pos) / pos).float()
+
+
+def _rank_world() -> tuple[int, int]:
+    if dist.is_available() and dist.is_initialized():
+        return dist.get_rank(), dist.get_world_size()
+    return 0, 1
+
+
+def _all_reduce_mean(x: torch.Tensor) -> torch.Tensor:
+    if dist.is_available() and dist.is_initialized():
+        x = x.clone()
+        dist.all_reduce(x)
+        x /= dist.get_world_size()
+    return x
+
+
+def _all_gather_rows(x: torch.Tensor) -> torch.Tensor:
+    # concatenate every rank's rows in rank order, the ranks may hold different row counts
+    if not (dist.is_available() and dist.is_initialized()):
+        return x
+    world = dist.get_world_size()
+    count = torch.tensor([x.shape[0]], device=x.device)
+    counts = [torch.empty_like(count) for _ in range(world)]
+    dist.all_gather(counts, count)
+    n_max = int(max(c.item() for c in counts))
+    padded = torch.zeros(n_max, *x.shape[1:], dtype=x.dtype, device=x.device)
+    padded[: x.shape[0]] = x
+    bufs = [torch.empty_like(padded) for _ in range(world)]
+    dist.all_gather(bufs, padded)
+    return torch.cat([b[: int(c.item())] for b, c in zip(bufs, counts)])
+
+
+def _autocast(device: torch.device, dtype: str | None):
+    return torch.autocast(device.type, dtype=AUTOCAST_DTYPES.get(dtype, torch.float32), enabled=dtype is not None)
+
+
+class _Run:
+    # the state shared by the stages of one train() call
+    def __init__(
+        self, model: SupProto, config: TrainConfig, output_dir: str, device: torch.device, label_names: Sequence[str]
+    ):
+        self.model = model
+        self.label_names = list(label_names)
+        self.config = config
+        self.output_dir = output_dir
+        self.device = device
+        self.rank, self.world = _rank_world()
+        self.is_main = self.rank == 0
+        self.metrics_file = os.path.join(output_dir, "metrics.jsonl")
+
+    def log(self, record: dict) -> None:
+        if not self.is_main:
+            return
+        print(json.dumps(record), flush=True)
+        with open(self.metrics_file, "a") as f:
+            f.write(json.dumps(record) + "\n")
+
+    def loader(self, dataset: Dataset, *, shuffle: bool, sampler=None) -> DataLoader:
+        workers = self.config.num_workers
+        return DataLoader(
+            dataset,
+            batch_size=self.config.batch_size_per_gpu,
+            sampler=sampler,
+            shuffle=False,
+            num_workers=workers,
+            pin_memory=self.device.type == "cuda",
+            drop_last=shuffle,
+            persistent_workers=shuffle and workers > 0,
+        )
+
+    def capped(self, loader: DataLoader):
+        for i, batch in enumerate(loader):
+            if self.config.max_batches is not None and i >= self.config.max_batches:
+                return
+            yield batch
+
+    def shard(self, dataset: Dataset) -> Dataset:
+        # every rank's own images, without DistributedSampler's padding (repeated images would skew the metrics)
+        return Subset(dataset, range(self.rank, len(dataset), self.world))  # type: ignore[arg-type]
+
+    @torch.no_grad()
+    def validate(self, dataset: Dataset, pos_weight: torch.Tensor | None) -> dict:
+        model = self.model
+        model.eval()
+        scores, labels = [], []
+        for batch in self.capped(self.loader(self.shard(dataset), shuffle=False)):
+            images = batch["image"].to(self.device, non_blocking=True)
+            with _autocast(self.device, self.config.autocast_dtype):
+                logits, _ = model(images)
+            logits = logits.float()
+            # each label's positive-class log-odds
+            scores.append(logits[..., 1] - logits[..., 0])
+            labels.append(batch["label"].to(self.device))
+        n_labels = model.n_labels
+        scores = torch.cat(scores) if scores else torch.empty(0, n_labels, device=self.device)
+        labels = torch.cat(labels) if labels else torch.empty(0, n_labels, dtype=torch.long, device=self.device)
+        scores, labels = _all_gather_rows(scores), _all_gather_rows(labels)
+        logits = torch.stack([torch.zeros_like(scores), scores], dim=-1)
+        per_label = auroc(scores.cpu(), labels.cpu()).float()
+        return {
+            "val_images": scores.shape[0],
+            "val_crs_ent": float(multilabel_cross_entropy(logits, labels.long(), pos_weight)),
+            "val_macro_auroc": float(per_label.nanmean()),
+            "val_auroc": dict(zip(self.label_names, per_label.tolist())),
+        }
+
+
+def train(
+    model: SupProto,
+    *,  # enforce kwargs
+    train_dataset: Dataset,
+    train_labels: torch.Tensor,
+    label_names: Sequence[str],
+    push_dataset: Dataset,
+    val_dataset: Dataset | None,
+    config: TrainConfig,
+    output_dir: str,
+    device: torch.device,
+    vit_config: dict,
+    preprocessing: dict,
+    meta: dict,
+    image_keys: Sequence[str] | None = None,
+) -> dict:
+    """
+    train a SupProto model in place, under DDP if torch.distributed is initialized (each rank passes the same datasets
+    and an identically initialized model on its own device). writes to output_dir (on rank 0): metrics.jsonl,
+    protossl_export_prepush.pth and protossl_export_push.pth (protossl-vit-v1, meta records the objective, labels and
+    push), push.pt (push provenance). returns the final validation record.
+
+    :param train_dataset: augmented training images, {"image", "label"} items
+    :param train_labels: (N, L) its binary labels, for pos_weight
+    :param label_names: (L,) recorded in the exports and validation metrics
+    :param push_dataset: the same images un-augmented (the export preprocessing), same order and labels
+    :param val_dataset: un-augmented validation images, or None
+    :param vit_config: the backbone's VisionTransformer kwargs, for the export
+    :param preprocessing: the export's {"image_size", "mean", "std"}
+    :param meta: provenance recorded in both exports (e.g. label set, pretrained weights, commit)
+    :param image_keys: per push_dataset index, an id of the image recorded in push.pt (e.g. "mimic-cxr/<image_id>")
+    """
+    if len(label_names) != model.n_labels or train_labels.shape[1] != model.n_labels:
+        raise ValueError(
+            f"the model has {model.n_labels} labels, got {len(label_names)} names, labels {tuple(train_labels.shape)}"
+        )
+    run = _Run(model, config, output_dir, device, label_names)
+    if len(push_dataset) != len(train_dataset):  # type: ignore[arg-type]
+        raise ValueError("push_dataset must hold the training images")
+    if image_keys is not None and len(image_keys) != len(push_dataset):  # type: ignore[arg-type]
+        raise ValueError("image_keys must name every push_dataset image")
+    os.makedirs(output_dir, exist_ok=True)
+    # model init (the caller's seed) is the same on every rank, augmentation draws differ per rank
+    torch.manual_seed(config.seed + run.rank)
+    model.to(device)
+    pos_weight = label_pos_weight(train_labels).to(device) if config.pos_weight else None
+
+    # warm and joint train the same parameters (the last layer stays at its class connections), so one DDP wrapper
+    # built after the first set_stage serves both
+    model.set_stage("warm")
+    trainable = [n for n, p in model.named_parameters() if p.requires_grad]
+    if run.world > 1:
+        ddp = DistributedDataParallel(model, device_ids=[device.index] if device.type == "cuda" else None)
+    else:
+        ddp = model
+    sampler = DistributedSampler(
+        train_dataset, num_replicas=run.world, rank=run.rank, shuffle=True, seed=config.seed, drop_last=True
+    )
+    loader = run.loader(train_dataset, shuffle=True, sampler=sampler)
+    iters_per_epoch = len(loader) if config.max_batches is None else min(len(loader), config.max_batches)
+    run.log(
+        {
+            "event": "start",
+            "world_size": run.world,
+            "global_batch": run.world * config.batch_size_per_gpu,
+            "train_images": len(train_dataset),  # type: ignore[arg-type]
+            "iters_per_epoch": iters_per_epoch,
+            "images_seen": (config.warm_epochs + config.joint_epochs)
+            * iters_per_epoch
+            * run.world
+            * config.batch_size_per_gpu,
+            "pos_weight": None if pos_weight is None else pos_weight.tolist(),
+            "config": asdict(config),
+        }
+    )
+
+    epoch, iteration = 0, 0
+    start = time.time()
+    for stage, n_epochs in (("warm", config.warm_epochs), ("joint", config.joint_epochs)):
+        if n_epochs == 0:
+            continue
+        model.set_stage(stage)
+        assert [n for n, p in model.named_parameters() if p.requires_grad] == trainable
+        # a fresh optimizer per stage, as ProtoViT's separate warm and joint optimizers
+        optimizer = torch.optim.AdamW(param_groups(model, stage))
+        scheduler = None
+        if stage == "joint":
+            scheduler = torch.optim.lr_scheduler.StepLR(
+                optimizer, step_size=config.joint_lr_step_epochs, gamma=config.joint_lr_gamma
+            )
+        for _ in range(n_epochs):
+            sampler.set_epoch(epoch)
+            ddp.train()
+            window, window_iters, window_start = None, 0, time.time()
+            for batch in run.capped(loader):
+                images = batch["image"].to(device, non_blocking=True)
+                labels = batch["label"].to(device, non_blocking=True)
+                with _autocast(device, config.autocast_dtype):
+                    logits, match = ddp(images)
+                terms = supproto_losses(
+                    model, logits.float(), match, labels, weights=config.weights, pos_weight=pos_weight
+                )
+                loss = torch.stack(list(terms.values())).sum()
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                iteration += 1
+
+                values = torch.stack([loss.detach(), *(t.detach() for t in terms.values())]).float()
+                window = values if window is None else window + values
+                window_iters += 1
+                if window_iters == config.log_every or iteration % iters_per_epoch == 0:
+                    mean = _all_reduce_mean(window / window_iters)
+                    if not torch.isfinite(mean).all():
+                        raise FloatingPointError(f"non-finite loss at iteration {iteration}: {mean.tolist()}")
+                    elapsed = time.time() - window_start
+                    run.log(
+                        {
+                            "event": "train",
+                            "stage": stage,
+                            "epoch": epoch,
+                            "iteration": iteration,
+                            **dict(zip(["loss", *terms], mean.tolist())),
+                            **{f"lr_{g['name']}": g["lr"] for g in optimizer.param_groups},
+                            "images_per_s": window_iters * run.world * config.batch_size_per_gpu / elapsed,
+                            "elapsed_s": time.time() - start,
+                        }
+                    )
+                    window, window_iters, window_start = None, 0, time.time()
+            if scheduler is not None:
+                scheduler.step()
+            record = {"event": "epoch", "stage": stage, "epoch": epoch, "iteration": iteration}
+            record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
+            if val_dataset is not None:
+                record |= run.validate(val_dataset, pos_weight)
+            record["elapsed_s"] = time.time() - start
+            run.log(record)
+            epoch += 1
+
+    def export(name: str, pushed: bool, extra: dict) -> None:
+        if not run.is_main:
+            return
+        export = make_export(
+            backbone=model.backbone.state_dict(),
+            prototypes=model.bank.prototypes,
+            vit=vit_config,
+            radius=model.bank.radius,
+            preprocessing=preprocessing,
+            meta={
+                **meta,
+                "objective": "supproto",
+                "label_names": run.label_names,
+                "n_prototypes_per_label": model.n_prototypes_per_label,
+                "pushed": pushed,
+                "train_config": asdict(config),
+                "pos_weight": None if pos_weight is None else pos_weight.tolist(),
+                **extra,
+            },
+        )
+        path = os.path.join(output_dir, name)
+        torch.save(export, f"{path}.tmp")
+        os.replace(f"{path}.tmp", path)
+        run.log({"event": "export", "path": path, "pushed": pushed})
+
+    export("protossl_export_prepush.pth", pushed=False, extra={"epochs": epoch, "iterations": iteration})
+
+    # push: every rank searches its shard, push_prototypes merges the candidates, so the banks stay identical
+    push_start = time.time()
+    model.eval()
+    indexed = WithIndex(push_dataset)
+    # DistributedSampler pads with repeated images, which can't change a prototype's best image
+    push_sampler = DistributedSampler(indexed, num_replicas=run.world, rank=run.rank, shuffle=False)
+    push_loader = run.loader(indexed, shuffle=False, sampler=push_sampler)
+    autocast_dtype = AUTOCAST_DTYPES.get(config.autocast_dtype) if device.type == "cuda" else None
+    candidates, pushed = push_prototypes(model, run.capped(push_loader), autocast_dtype=autocast_dtype)
+    n_pushed = int(pushed.sum())
+    if run.is_main:
+        provenance = {
+            "activations": candidates.activations.cpu(),
+            "indices": candidates.indices.cpu(),
+            "patches": candidates.patches.cpu(),
+            "pushed": pushed.cpu(),
+            "image_keys": None
+            if image_keys is None
+            else [image_keys[i] if i >= 0 else None for i in candidates.indices.tolist()],
+            "grid_size": [preprocessing["image_size"] // model.backbone.patch_size] * 2,
+        }
+        path = os.path.join(output_dir, "push.pt")
+        torch.save(provenance, f"{path}.tmp")
+        os.replace(f"{path}.tmp", path)
+    record = {
+        "event": "push",
+        "pushed": n_pushed,
+        "n_prototypes": model.bank.n_prototypes,
+        "mean_activation": float(candidates.activations[pushed].mean()) if n_pushed else math.nan,
+        "push_s": time.time() - push_start,
+    }
+    record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
+    if val_dataset is not None:
+        record |= run.validate(val_dataset, pos_weight)
+    run.log(record)
+    extra = {"epochs": epoch, "iterations": iteration, "n_pushed": n_pushed}
+    export("protossl_export_push.pth", pushed=True, extra=extra)
+    if dist.is_available() and dist.is_initialized():
+        dist.barrier()
+    return record

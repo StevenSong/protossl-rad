@@ -111,18 +111,23 @@ def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
 
 
 @torch.no_grad()
-def push_prototypes(model: SupProto, batches: Iterable[dict]) -> tuple[PushCandidates, torch.Tensor]:
+def push_prototypes(
+    model: SupProto, batches: Iterable[dict], autocast_dtype: torch.dtype | None = None
+) -> tuple[PushCandidates, torch.Tensor]:
     """
     push over batches of {"image", "label", "index"} (un-augmented images; under DDP each rank passes its own shard),
     then gathered over ranks and applied to model.bank. returns the candidates (provenance for visualization) and
-    the pushed mask
+    the pushed mask. autocast_dtype: run the backbone under autocast at this dtype; the tokens are matched and
+    copied in float32 either way, so the pushed prototypes are the tokens at full precision
     """
     device = model.prototype_labels.device
     bank = model.bank
     candidates = empty_candidates(bank.n_prototypes, bank.n_subprototypes, bank.dim, device)
     for batch in batches:
         images = batch["image"].to(device, non_blocking=True)
-        tokens = model.tokens(images)
+        with torch.autocast(device.type, dtype=autocast_dtype or torch.float32, enabled=autocast_dtype is not None):
+            tokens = model.tokens(images)
+        tokens = tokens.float()
         match = bank(tokens, model.grid_size(images))
         candidates = update_candidates(
             candidates, tokens, match, batch["label"].to(device), batch["index"], model.prototype_labels
