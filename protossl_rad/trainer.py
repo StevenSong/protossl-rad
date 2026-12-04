@@ -1,6 +1,7 @@
 """ProtoSSL's pipeline on chest X-rays, one stage per invocation (as ProtoSSL's protossl.trainer --pipeline-stage):
 
-    learn-prototypes-supervised    SupProto (ProtoViT) training, warm + joint, from DINOv2 backbone weights
+    learn-prototypes-supervised    SupProto (ProtoViT) training, warm + joint, from DINOv2 backbone weights or an
+                                   export with a labelled bank (ProtoSSL's -ft arms: an assigned export)
     project-prototypes-supervised  class-restricted projection (ProtoViT's push) of an export's labelled bank
     learn-prototype-assignments    n prototypes per label from any export's bank (ilp_effect_size) -> assigned export
     compute-embeddings             a bank's image-level activations on train / val / test -> embeddings.pt
@@ -230,24 +231,67 @@ def _loader(args: argparse.Namespace, dataset, device: torch.device) -> DataLoad
         yield batch
 
 
-def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
-    if _is_export(args.pretrained_weights):
+def _labelled_supproto(args: argparse.Namespace, export: tuple, label_names: list[str]) -> SupProto:
+    """
+    the SupProto of a loaded export (load_pretrained's) whose bank is label-specific (learn-prototypes-supervised's,
+    learn-prototype-assignments' or project-prototypes-supervised's) for the data's labels, matched as its bank
+    """
+    backbone, bank, info = export
+    source = info["meta"]
+    if "label_names" not in source or "n_prototypes_per_label" not in source:
         raise ValueError(
-            "learn-prototypes-supervised starts from DINOv2 backbone weights (fine-tuning an export: TODO)"
+            f"{args.pretrained_weights} has no label-specific bank (label_names, n_prototypes_per_label): "
+            "run learn-prototype-assignments on it first"
         )
+    if source["label_names"] != label_names:
+        raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {label_names}")
+    model = SupProto(
+        backbone=backbone,
+        n_labels=len(label_names),
+        n_prototypes_per_label=source["n_prototypes_per_label"],
+        n_subprototypes=bank.n_subprototypes,
+        radius=bank.radius,
+        chunk_size=args.chunk_size,
+    )
+    model.bank.load_state_dict(bank.state_dict())
+    model.bank.tie_tolerance = bank.tie_tolerance
+    return model
+
+
+def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
+    """
+    from DINOv2 backbone weights (a new bank, --n-prototypes-per-label per label), or from an export with a bank
+    for the data's labels (its backbone and bank, e.g. an assigned export: ProtoSSL's -ft arms)
+    """
     if not data.upstream:
         raise ValueError("learn-prototypes-supervised on a downstream dataset (supproto-direct / -ft): TODO")
     train_dataset = data.split("train", train_transform())
-    val_dataset = data.split("val", preprocessing_transform(DINOV2_PREPROCESSING))
     torch.manual_seed(args.seed)  # the bank init, the same on every rank
-    backbone = VisionTransformer(**DINOV2_VITB14)
-    backbone.load_state_dict(torch.load(args.pretrained_weights, map_location="cpu", weights_only=True), strict=True)
-    model = SupProto(
-        backbone=backbone,
-        n_labels=len(data.label_names),
-        n_prototypes_per_label=args.n_prototypes_per_label or SUPPROTO_PROTOTYPES_PER_LABEL,
-        chunk_size=args.chunk_size,
-    )
+    meta = _provenance(args, data)
+    if _is_export(args.pretrained_weights):
+        export = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+        model, info = _labelled_supproto(args, export, data.label_names), export[2]
+        if args.n_prototypes_per_label not in (None, model.n_prototypes_per_label):
+            raise ValueError(f"{args.pretrained_weights} has {model.n_prototypes_per_label} prototypes per label")
+        # train_transform's crop size and normalization are DINOv2_PREPROCESSING's
+        if info["preprocessing"] != DINOV2_PREPROCESSING:
+            raise ValueError(f"{args.pretrained_weights} has preprocessing {info['preprocessing']}")
+        # training matches exactly as ProtoViT, also from a projected bank (its tie tolerance is the projection's)
+        model.bank.tie_tolerance = None
+        vit_config, preprocessing = info["vit"], info["preprocessing"]
+        meta["source_meta"] = info["meta"]
+    else:
+        backbone = VisionTransformer(**DINOV2_VITB14)
+        state = torch.load(args.pretrained_weights, map_location="cpu", weights_only=True)
+        backbone.load_state_dict(state, strict=True)
+        model = SupProto(
+            backbone=backbone,
+            n_labels=len(data.label_names),
+            n_prototypes_per_label=args.n_prototypes_per_label or SUPPROTO_PROTOTYPES_PER_LABEL,
+            chunk_size=args.chunk_size,
+        )
+        vit_config, preprocessing = DINOV2_VITB14, DINOV2_PREPROCESSING
+    val_dataset = data.split("val", preprocessing_transform(preprocessing))
     config = _config(
         args,
         warm_epochs=args.warm_epochs,
@@ -266,35 +310,23 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
         config=config,
         output_dir=args.output_dir,
         device=device,
-        vit_config=DINOV2_VITB14,
-        preprocessing=DINOV2_PREPROCESSING,
-        meta=_provenance(args, data),
+        vit_config=vit_config,
+        preprocessing=preprocessing,
+        meta=meta,
     )
 
 
 def project_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
-    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    export = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    info = export[2]
     source = info["meta"]
-    if "label_names" not in source or "n_prototypes_per_label" not in source:
-        raise ValueError(f"{args.pretrained_weights} has no label-specific bank (label_names, n_prototypes_per_label)")
     if _is_projected(source):
         raise ValueError(f"{args.pretrained_weights} is already projected")
     transform = preprocessing_transform(info["preprocessing"])
     train_dataset = data.split("train", transform)
-    if source["label_names"] != data.label_names:
-        raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {data.label_names}")
+    model = _labelled_supproto(args, export, data.label_names)
     if data.upstream and source.get("label_set_images_sha256") != data.provenance["label_set_images_sha256"]:
         raise ValueError(f"{args.pretrained_weights} was trained on another label set")
-    model = SupProto(
-        backbone=backbone,
-        n_labels=len(data.label_names),
-        n_prototypes_per_label=source["n_prototypes_per_label"],
-        n_subprototypes=bank.n_subprototypes,
-        radius=bank.radius,
-        chunk_size=args.chunk_size,
-    )
-    model.bank.load_state_dict(bank.state_dict())
-    model.bank.tie_tolerance = bank.tie_tolerance
     # the validation cross entropy needs binary labels: upstream only (downstream, the linear probe evaluates)
     val_dataset = data.split("val", transform) if data.upstream else None
     config = _config(args)

@@ -10,7 +10,7 @@ from protossl_rad import trainer
 from protossl_rad.datasets import cxr
 from protossl_rad.datasets.cxr._label_set import file_sha256
 from protossl_rad.defines import UNKNOWN_LABEL
-from protossl_rad.downstream import assigned_supproto
+from protossl_rad.downstream import assigned_supproto, preprocessing_transform
 from protossl_rad.models import VisionTransformer, load_pretrained, make_export
 from protossl_rad.prototypes import PrototypeBank
 from protossl_rad.supproto import TIE_TOLERANCE
@@ -28,13 +28,14 @@ class ToyDownstream(torch.utils.data.Dataset):
     # and negatives, one unknown label
     name = "toy-downstream"
 
-    def __init__(self, *, dataset_path, split, views=None, transform=None):
+    def __init__(self, *, dataset_path, split, views=None, transform=None, unknown=True):
         n, seed = SPLITS[split]
         gen = torch.Generator().manual_seed(seed)
         self.pixels = torch.randint(0, 256, (n, 56, 56), generator=gen, dtype=torch.uint8)
         self.labels = (torch.rand(n, len(LABELS), generator=gen) < 0.5).long()
         self.labels[0], self.labels[1] = 1, 0
-        self.labels[2, 0] = UNKNOWN_LABEL
+        if unknown:
+            self.labels[2, 0] = UNKNOWN_LABEL
         self.label_names = list(LABELS)
         self.source_ids = torch.arange(n) // 2
         self._df = pd.DataFrame({"image_id": [f"{split}-{i}" for i in range(n)]})
@@ -48,6 +49,9 @@ class ToyDownstream(torch.utils.data.Dataset):
         return {"image": self.transform(image), "label": self.labels[i], "source_id": self.source_ids[i]}
 
 
+TOY_DATA = ["--dataset", ToyDownstream.name, "/nonexistent/toy"]
+
+
 @pytest.fixture
 def toy_downstream(monkeypatch):
     monkeypatch.setitem(cxr.DATASETS, ToyDownstream.name, ToyDownstream)
@@ -55,7 +59,7 @@ def toy_downstream(monkeypatch):
     monkeypatch.delenv("RANK", raising=False)
     monkeypatch.setenv("SLURM_NTASKS", "1")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    return ["--dataset", ToyDownstream.name, "/nonexistent/toy"]
+    return TOY_DATA
 
 
 def make_source_export(path, n_prototypes=12, meta=None):
@@ -182,7 +186,7 @@ def test_stages_check_their_inputs(tmp_path, toy_downstream):
         stage("compute-embeddings", tmp_path / "a", (source[0], "0" * 64), toy_downstream)
     with pytest.raises(ValueError, match="no label-specific bank"):
         stage("project-prototypes-supervised", tmp_path / "b", source, toy_downstream)
-    with pytest.raises(ValueError, match="DINOv2 backbone weights"):
+    with pytest.raises(ValueError, match="downstream dataset"):
         stage("learn-prototypes-supervised", tmp_path / "c", source, toy_downstream)
     (tmp_path / "d").mkdir()
     (tmp_path / "d" / "x").touch()
@@ -204,3 +208,74 @@ def test_source_ids_are_distinct_across_datasets():
     a, b = ToyDownstream(dataset_path="", split="val"), ToyDownstream(dataset_path="", split="test")
     ids = trainer.Data.source_ids(torch.utils.data.ConcatDataset([a, b]))
     assert ids.tolist() == [*(np.arange(8) // 2), *(4 + np.arange(10) // 2)]
+
+
+class ToyLabelSet:
+    # stands in for a label set's Data (binary labels, as SupProto training needs) over ToyDownstream images
+    upstream = True
+
+    def __init__(self):
+        self.label_names = list(LABELS)
+        self.provenance = {"label_set": "toy"}
+
+    def split(self, split, transform):
+        return torch.utils.data.ConcatDataset(
+            [ToyDownstream(dataset_path="", split=split, transform=transform, unknown=False)]
+        )
+
+
+def learn_from(weights, out, *extra):
+    args = trainer.parse_args(
+        [
+            "--pipeline-stage",
+            "learn-prototypes-supervised",
+            "--output-dir",
+            str(out),
+            "--pretrained-weights",
+            weights[0],
+            "--pretrained-weights-sha256",
+            weights[1],
+            *TOY_DATA,
+            *COMMON,
+            *extra,
+        ]
+    )
+    trainer.learn_prototypes_supervised(args, ToyLabelSet(), torch.device("cpu"))
+
+
+def test_learn_prototypes_supervised_from_an_export(tmp_path, toy_downstream, monkeypatch):
+    # an assigned export (and its projection) starts learn-prototypes-supervised with its backbone and bank: with no
+    # epochs, the export written is the one it started from, unprojected and matched exactly as ProtoViT
+    monkeypatch.setattr(trainer, "DINOV2_PREPROCESSING", PREPROCESSING)
+    monkeypatch.setattr(trainer, "train_transform", lambda: preprocessing_transform(PREPROCESSING))
+    source = make_source_export(tmp_path / "source.pth")
+    assigned = stage(
+        "learn-prototype-assignments", tmp_path / "assign", source, toy_downstream, "--n-prototypes-per-label", "2"
+    )
+    projected = stage("project-prototypes-supervised", tmp_path / "project", assigned, toy_downstream)
+    for name, start in [("assigned", assigned), ("projected", projected)]:
+        learn_from(start, tmp_path / f"learn-{name}", "--warm-epochs", "0", "--joint-epochs", "0")
+        start_backbone, start_bank, start_info = load_pretrained(start[0])
+        backbone, bank, info = load_pretrained(str(tmp_path / f"learn-{name}" / "protossl_export.pth"))
+        assert torch.equal(bank.prototypes, start_bank.prototypes) and bank.tie_tolerance is None
+        for k, v in start_backbone.state_dict().items():
+            assert torch.equal(backbone.state_dict()[k], v), k
+        meta = info["meta"]
+        assert meta["pipeline_stage"] == "learn-prototypes-supervised" and meta["projected"] is False
+        assert meta["source_meta"] == start_info["meta"] and meta["pretrained_weights_sha256"] == start[1]
+        assert meta["n_prototypes_per_label"] == 2 and meta["label_set"] == "toy"
+        assert info["vit"] == start_info["vit"] and info["preprocessing"] == PREPROCESSING
+
+    # and it trains from there
+    learn_from(assigned, tmp_path / "learn", "--warm-epochs", "0", "--joint-epochs", "1")
+    _, bank, _ = load_pretrained(str(tmp_path / "learn" / "protossl_export.pth"))
+    _, assigned_bank, _ = load_pretrained(assigned[0])
+    assert not torch.equal(bank.prototypes, assigned_bank.prototypes)
+
+    with pytest.raises(ValueError, match="no label-specific bank"):
+        learn_from(source, tmp_path / "a")
+    with pytest.raises(ValueError, match="prototypes per label"):
+        learn_from(assigned, tmp_path / "b", "--n-prototypes-per-label", "3")
+    monkeypatch.setattr(trainer, "DINOV2_PREPROCESSING", {**PREPROCESSING, "image_size": 518})
+    with pytest.raises(ValueError, match="preprocessing"):
+        learn_from(assigned, tmp_path / "c")

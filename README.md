@@ -26,13 +26,16 @@ the previous stage's output through `--pretrained-weights` / `--pretrained-weigh
 
 | stage | from | writes |
 | --- | --- | --- |
-| `learn-prototypes-supervised` | DINOv2 backbone weights | the trained, latent (not projected) bank |
+| `learn-prototypes-supervised` | DINOv2 backbone weights, or an export with a labelled bank | the trained, latent (not projected) bank |
 | `project-prototypes-supervised` | an export with a labelled bank | `projection.pt`, the projected bank |
 | `learn-prototype-assignments` | any export's bank | `assignment.pt`, n prototypes per label from the bank |
 | `compute-embeddings` | any export | `embeddings.pt`, image-level prototype activations on train / val / test |
 
 The data is either a label set (`--label-set`, `--label-set-sha256`, plus `--dataset NAME ROOT` for each of its
-datasets: upstream, CheXbert labels) or one downstream dataset (`--dataset NAME ROOT`). Every stage also writes
+datasets: upstream, CheXbert labels) or one downstream dataset (`--dataset NAME ROOT`). A labelled bank is one
+whose prototypes belong to the data's labels: a learn-prototypes-supervised, learn-prototype-assignments or
+project-prototypes-supervised export. Starting learn-prototypes-supervised from an assigned export gives ProtoSSL's
+-ft arms; training on downstream datasets (unknown labels, ProtoSSL's early-stopping schedule) is still to come. Every stage also writes
 `metrics.jsonl`, and each export's `meta` records the stage's provenance. `slurm/trainer.sh` runs one stage and
 publishes its outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
 
