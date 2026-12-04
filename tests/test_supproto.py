@@ -229,6 +229,17 @@ def test_supproto_losses_subprototype_cap():
     assert model.bank.prototypes.grad.abs().sum() > 0
 
 
+def test_supproto_losses_coherence_margin():
+    model = make_model()
+    model.set_stage("joint")
+    logits, match = model(torch.randn(4, 3, 56, 56))
+    labels = random_labels(4)
+    losses = supproto_losses(model, logits, match, labels, coherence_margin=0.3)
+    torch.testing.assert_close(losses["coh"], LossWeights().coh * model.bank.coherence_loss(0.3))
+    # random subprototypes are near orthogonal (worst distance ~1), so the margin lowers the term
+    assert losses["coh"] < supproto_losses(model, logits, match, labels)["coh"]
+
+
 def test_last_stage_gradients():
     model = make_model()
     model.set_stage("last")

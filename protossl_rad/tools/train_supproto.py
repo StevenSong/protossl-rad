@@ -102,6 +102,12 @@ def parse_args() -> argparse.Namespace:
         default=defaults.subprototype_max_cos,
         help="cap on the cosine between two subprototypes of a prototype (ProtoSSL MCR's), 'none' = vanilla ProtoViT",
     )
+    parser.add_argument(
+        "--coherence-margin",
+        type=float,
+        default=defaults.coherence_margin,
+        help="hinge of the coherence loss (ProtoSSL MCR's), 0 = vanilla ProtoViT",
+    )
     parser.add_argument("--no-pos-weight", action="store_true", help="unweighted cross entropy (vanilla ProtoViT)")
     parser.add_argument("--float32", action="store_true", help="no bfloat16 autocast")
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
@@ -153,6 +159,7 @@ def main() -> None:
         seed=args.seed,
         pos_weight=not args.no_pos_weight,
         subprototype_max_cos=args.subprototype_max_cos,
+        coherence_margin=args.coherence_margin,
         autocast_dtype=None if args.float32 else "bfloat16",
         log_every=args.log_every,
         max_batches=args.max_batches,

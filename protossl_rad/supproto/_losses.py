@@ -78,12 +78,14 @@ def supproto_losses(
     weights: LossWeights = LossWeights(),
     pos_weight: torch.Tensor | None = None,
     subprototype_max_cos: float | None = None,
+    coherence_margin: float = 0.0,
 ) -> dict[str, torch.Tensor]:
     """
     ProtoViT's training loss terms, each already multiplied by its weight (the loss is their sum). binary labels
     (B, L), uncertain / unknown labels must already be binarized. the last-layer stage gets gradient only from
     crs_ent and l1, as in ProtoViT. with subprototype_max_cos, also subproto_sep: PrototypeBank.separation_loss, the
-    cap on the cosine between two subprototypes of a prototype that ProtoSSL MCR's bank trains with
+    cap on the cosine between two subprototypes of a prototype that ProtoSSL MCR's bank trains with.
+    coherence_margin hinges coh (PrototypeBank.coherence_loss), 0 = ProtoViT's
     """
     if not ((labels == 0) | (labels == 1)).all():
         raise ValueError("SupProto needs binary labels")
@@ -96,7 +98,7 @@ def supproto_losses(
         "sep": weights.sep * sep,
         "l1": weights.l1 * l1,
         "orth": weights.orth * orthogonality(model.bank.prototypes, model.n_labels),
-        "coh": weights.coh * model.bank.coherence_loss(),
+        "coh": weights.coh * model.bank.coherence_loss(coherence_margin),
     }
     if subprototype_max_cos is not None:
         terms["subproto_sep"] = weights.subproto_sep * model.bank.separation_loss(subprototype_max_cos)

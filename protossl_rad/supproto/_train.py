@@ -42,6 +42,9 @@ class TrainConfig:
     # ProtoSSL MCR's cap on the cosine between two subprototypes of a prototype (dinov2-protossl
     # proto.subprototype_max_cos), so both arms' banks train under it. None = vanilla ProtoViT, no cap
     subprototype_max_cos: float | None = 0.9
+    # ProtoSSL MCR's coherence hinge (dinov2-protossl proto.coherence_margin): pulls a prototype's subprototypes
+    # together only down to cosine 0.7, so with the cap they settle in [0.7, 0.9]. 0 = ProtoViT's, pulls toward 1
+    coherence_margin: float = 0.3
     pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
     autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
     log_every: int = 50
@@ -277,6 +280,7 @@ def train(
                     weights=config.weights,
                     pos_weight=pos_weight,
                     subprototype_max_cos=config.subprototype_max_cos,
+                    coherence_margin=config.coherence_margin,
                 )
                 loss = torch.stack(list(terms.values())).sum()
                 optimizer.zero_grad(set_to_none=True)
