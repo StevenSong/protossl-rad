@@ -16,7 +16,9 @@ dicom = ["pydicom", "pylibjpeg", "pylibjpeg-openjpeg"]
 
 [dependency-groups]
 test = ["pytest"]  # jobs install it too
-debug = ["py-spy"]  # jobs install it too: slurm/dump_on_stall.sh's native stacks of hung ranks
+# jobs install it too: slurm/dump_on_stall.sh's stacks of hung ranks. pystack also shows threads without Python
+# state (NCCL watchdog, NCCL/CUDA internal threads), py-spy is the fallback
+debug = ["py-spy", "pystack"]
 dev = [{include-group = "test"}, {include-group = "debug"}]
 
 [tool.uv]

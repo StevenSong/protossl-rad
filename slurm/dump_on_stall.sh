@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Watches a training job for a stall and prints where every rank is when it stalls: each thread's kernel state and
-# native + Python stack (py-spy dump --native), and the GPUs' utilization. A hung NCCL collective otherwise only
-# leaves Python stacks, which can't show the C++ threads (autograd, NCCL) a stuck rank is blocked in.
+# native + Python stack, and the GPUs' utilization. A hung NCCL collective otherwise only leaves Python stacks, which
+# can't show the C++ threads (autograd, NCCL watchdog) a stuck rank is blocked in. pystack --native-all covers every
+# thread, also those without Python state (NCCL watchdog, NCCL/CUDA internal threads), which py-spy (the fallback,
+# if pystack fails) skips.
 #
 #   slurm/dump_on_stall.sh <progress file> <pid dir> <stall seconds> &
 #
@@ -19,6 +21,7 @@ stall=${3:?$usage}
 [[ $stall =~ ^[0-9]+$ ]] || { echo "$usage" >&2; exit 1; }
 repeat=120
 max_dumps=3
+pystack=$(command -v pystack) || { echo "dump_on_stall: no pystack on PATH, not watching" >&2; exit 1; }
 py_spy=$(command -v py-spy) || { echo "dump_on_stall: no py-spy on PATH, not watching" >&2; exit 1; }
 
 dump() { # seconds stalled
@@ -33,8 +36,11 @@ dump() { # seconds stalled
     for t in /proc/"$pid"/task/*; do
       echo "$(<"$t/comm") $(awk '{print $3}' "$t/stat") $(<"$t/wchan")"
     done 2>/dev/null | sort | uniq -c | sort -rn
-    echo "=== dump_on_stall: rank $rank, pid $pid: py-spy dump --native"
-    timeout 120 "$py_spy" dump --native --pid "$pid" 2>&1
+    echo "=== dump_on_stall: rank $rank, pid $pid: pystack remote --native-all"
+    if ! timeout 120 "$pystack" remote --native-all "$pid" 2>&1; then
+      echo "=== dump_on_stall: rank $rank, pid $pid: pystack failed, py-spy dump --native"
+      timeout 120 "$py_spy" dump --native --pid "$pid" 2>&1
+    fi
   done
   echo "=== dump_on_stall: end of dump"
 }
@@ -46,7 +52,7 @@ kill_tree() { # pid: its descendants, deepest first
     kill "$c" 2>/dev/null
   done
 }
-# On TERM also stop a running sleep or py-spy, which would otherwise hold the job log's pipe open.
+# On TERM also stop a running sleep, pystack or py-spy, which would otherwise hold the job log's pipe open.
 trap 'kill_tree $$; exit 0' TERM
 last=$(date +%s) # progress so far: the start
 dumps=0

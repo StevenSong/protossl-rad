@@ -47,7 +47,7 @@ N_PROTOTYPES_PER_LABEL = 147
 
 def allow_ptrace() -> None:
     """
-    let any process of this user attach a debugger (py-spy) to this one: with Yama ptrace_scope 1 only ancestors may,
+    let any process of this user attach a debugger (pystack, py-spy) to this one: with Yama ptrace_scope 1 only ancestors may,
     and slurm/train_supproto.sh's stall watcher isn't an ancestor of the srun tasks
     """
     pr_set_ptracer, pr_set_ptracer_any = 0x59616D61, ctypes.c_ulong(-1)
@@ -112,7 +112,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
     parser.add_argument("--max-batches", type=int, help="smoke tests: cap the batches of every loop")
     parser.add_argument(
-        "--allow-ptrace", action="store_true", help="let other processes of this user attach py-spy (hang diagnosis)"
+        "--allow-ptrace", action="store_true", help="let other processes of this user attach pystack or py-spy (hang diagnosis)"
     )
     return parser.parse_args()
 
