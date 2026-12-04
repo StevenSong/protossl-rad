@@ -10,7 +10,7 @@
 # One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole nodes) of
 # dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here: node-local
 # ~/protossl-rad-run/train/<job-id>/. When the job ends, the metrics, both exports and the push provenance (and on a
-# collective timeout, every rank's NCCL flight recorder dump) are published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/,
+# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) are published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/,
 # as far as they exist.
 set -euo pipefail
 
@@ -37,6 +37,9 @@ export CUDA_DEVICE_ORDER=PCI_BUS_ID
 traces=$out.nccl-traces
 export TORCH_NCCL_TRACE_BUFFER_SIZE=${TORCH_NCCL_TRACE_BUFFER_SIZE:-2000} TORCH_NCCL_DUMP_ON_TIMEOUT=1
 export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_FR_DUMP_TEMP_FILE later)
+# The watchdog then aborts the process; this prints every thread's Python stack to the log first, i.e. where a rank
+# that stopped issuing collectives is blocked
+export PYTHONFAULTHANDLER=1
 mkdir -p "$out" "$traces"
 echo "$SLURM_NTASKS GPUs, output_dir $out"
 
