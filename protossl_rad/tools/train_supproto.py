@@ -59,12 +59,14 @@ def allow_ptrace() -> None:
 def init_distributed() -> torch.device:
     """
     torchrun's env, or one srun task per GPU on one node (SLURM_PROCID / SLURM_NTASKS / SLURM_LOCALID, the GPU
-    SLURM_LOCALID among the node's visible GPUs), or a single process
+    SLURM_LOCALID among the node's visible GPUs), or a single process. no device_id to init_process_group: with one,
+    torch 2.7 creates the NCCL communicators eagerly and nonblocking, which can deadlock the NCCL watchdog (see
+    slurm/train_supproto.sh's TORCH_NCCL_USE_COMM_NONBLOCKING)
     """
     if "RANK" in os.environ:
         local = int(os.environ["LOCAL_RANK"])
         torch.cuda.set_device(local)
-        dist.init_process_group("nccl", device_id=torch.device("cuda", local))
+        dist.init_process_group("nccl")
     elif int(os.environ.get("SLURM_NTASKS", "1")) > 1:
         if int(os.environ["SLURM_JOB_NUM_NODES"]) != 1:
             raise RuntimeError("one node only (see slurm/train_supproto.sh)")
@@ -76,7 +78,6 @@ def init_distributed() -> torch.device:
             init_method=f"tcp://127.0.0.1:{port}",
             rank=int(os.environ["SLURM_PROCID"]),
             world_size=int(os.environ["SLURM_NTASKS"]),
-            device_id=torch.device("cuda", local),
         )
     else:
         local = 0

@@ -32,10 +32,10 @@ export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export OMP_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2)) OPENBLAS_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2))
 # CUDA device indices = nvidia-smi indices = Slurm's CUDA_VISIBLE_DEVICES (PCI bus order).
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-# Blocking NCCL communicators: torch 2.7 makes them nonblocking when init_process_group gets a device_id, and then a
-# collective's launching thread and the NCCL watchdog both complete the comm's NCCL group job (ncclCommGetAsyncError,
-# not synchronized in NCCL 2.30.7 or 2.32.7); the watchdog can end up joining a finished job's thread forever while it
-# holds the lock the next collective needs, which hangs the whole job.
+# Blocking NCCL communicators, also should init_process_group get a device_id again (train_supproto passes none): with
+# one, torch 2.7 makes them nonblocking, and then a collective's launching thread and the NCCL watchdog both complete
+# the comm's NCCL group job (ncclCommGetAsyncError, not synchronized in NCCL 2.30.7 or 2.32.7); the watchdog can end up
+# joining a finished job's thread forever while it holds the lock the next collective needs, which hangs the whole job.
 export TORCH_NCCL_USE_COMM_NONBLOCKING=0
 # NCCL flight recorder: on a collective timeout every rank dumps its recent collectives, the only record of which
 # collective each rank was in. outside the output dir, which train_supproto requires to be empty
