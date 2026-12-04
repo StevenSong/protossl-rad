@@ -21,12 +21,18 @@ dev = [{include-group = "test"}]
 [tool.uv]
 required-version = "==0.13.10"  # keep in step with envs/install-uv.sh
 python-preference = "only-managed"  # same uv-built CPython on every node, never conda/system
+# Python 3.11 only (.python-version): torch 2.7.0 has no wheels for newer Pythons. the package's requires-python stays
+# loose for the repos that install it
 environments = [
-    "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython' and python_full_version == '3.11.*'",
 ]
 # the torch build the pretraining repo exports from, so pretrained weights give the same outputs here; applies to this
 # repo's env only, not when installed as a dependency
 constraint-dependencies = ["torch==2.7.0", "torchvision==0.22.0"]
+# torch 2.7.0 pins NCCL 2.26.2, which even on one node routes the hop between the two GPU pairs from one rail's NIC to
+# the other's (not connected); 2.30.7 is the version dinov2-protossl's runs use. torch loads libnccl.so.2 from this
+# package at runtime. this repo's env only, as the constraints above
+override-dependencies = ["nvidia-nccl-cu12==2.30.7"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu128" }
