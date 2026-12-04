@@ -116,7 +116,7 @@ def test_train_end_to_end(tmp_path):
     # StepLR x0.1 after each joint epoch here (step 1)
     assert train_records[1]["lr_backbone"] == PROTOVIT_LRS["joint"]["backbone"]
     assert train_records[2]["lr_backbone"] == pytest.approx(0.1 * PROTOVIT_LRS["joint"]["backbone"])
-    assert {"crs_ent", "clst", "sep", "l1", "orth", "coh"} <= train_records[0].keys()
+    assert {"crs_ent", "clst", "sep", "l1", "orth", "coh", "subproto_sep"} <= train_records[0].keys()
     epochs = [m for m in metrics if m["event"] == "epoch"]
     assert [m["epoch"] for m in epochs] == [0, 1, 2]
     assert all(m["val_images"] == 6 and set(m["val_auroc"]) == {"a", "b", "c"} for m in epochs)

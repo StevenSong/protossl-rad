@@ -216,6 +216,19 @@ def test_supproto_losses():
         supproto_losses(model, logits, match, labels - 1)
 
 
+def test_supproto_losses_subprototype_cap():
+    model = make_model()
+    model.set_stage("joint")
+    logits, match = model(torch.randn(4, 3, 56, 56))
+    labels = random_labels(4)
+    # random subprototypes are near orthogonal, a negative cap puts most pairs on the hinge
+    losses = supproto_losses(model, logits, match, labels, subprototype_max_cos=-0.05)
+    torch.testing.assert_close(losses["subproto_sep"], LossWeights().subproto_sep * model.bank.separation_loss(-0.05))
+    assert losses["subproto_sep"] > 0
+    losses["subproto_sep"].backward()
+    assert model.bank.prototypes.grad.abs().sum() > 0
+
+
 def test_last_stage_gradients():
     model = make_model()
     model.set_stage("last")

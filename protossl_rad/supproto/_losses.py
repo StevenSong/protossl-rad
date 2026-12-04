@@ -16,6 +16,9 @@ class LossWeights:
     l1: float = 1e-2
     orth: float = 1e-3
     coh: float = 3e-3
+    # ProtoSSL MCR's subprototype cap (dinov2-protossl proto.separation_loss_weight), on the loss summed over
+    # prototypes as coh. only applies when supproto_losses gets a subprototype_max_cos
+    subproto_sep: float = 3e-3
 
 
 def multilabel_cross_entropy(
@@ -74,18 +77,20 @@ def supproto_losses(
     *,  # enforce kwargs
     weights: LossWeights = LossWeights(),
     pos_weight: torch.Tensor | None = None,
+    subprototype_max_cos: float | None = None,
 ) -> dict[str, torch.Tensor]:
     """
     ProtoViT's training loss terms, each already multiplied by its weight (the loss is their sum). binary labels
     (B, L), uncertain / unknown labels must already be binarized. the last-layer stage gets gradient only from
-    crs_ent and l1, as in ProtoViT
+    crs_ent and l1, as in ProtoViT. with subprototype_max_cos, also subproto_sep: PrototypeBank.separation_loss, the
+    cap on the cosine between two subprototypes of a prototype that ProtoSSL MCR's bank trains with
     """
     if not ((labels == 0) | (labels == 1)).all():
         raise ValueError("SupProto needs binary labels")
     labels = labels.long()
     clst, sep = cluster_separation(match.similarities, labels, model.prototype_labels)
     l1 = (model.last_layer.weight * model.wrong_class_mask()).abs().sum()
-    return {
+    terms = {
         "crs_ent": weights.crs_ent * multilabel_cross_entropy(logits, labels, pos_weight),
         "clst": weights.clst * clst,
         "sep": weights.sep * sep,
@@ -93,3 +98,6 @@ def supproto_losses(
         "orth": weights.orth * orthogonality(model.bank.prototypes, model.n_labels),
         "coh": weights.coh * model.bank.coherence_loss(),
     }
+    if subprototype_max_cos is not None:
+        terms["subproto_sep"] = weights.subproto_sep * model.bank.separation_loss(subprototype_max_cos)
+    return terms

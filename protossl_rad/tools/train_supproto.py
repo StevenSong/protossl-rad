@@ -96,6 +96,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size-per-gpu", type=int, default=defaults.batch_size_per_gpu)
     parser.add_argument("--num-workers", type=int, default=defaults.num_workers, help="per GPU")
     parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument(
+        "--subprototype-max-cos",
+        type=lambda v: None if v == "none" else float(v),
+        default=defaults.subprototype_max_cos,
+        help="cap on the cosine between two subprototypes of a prototype (ProtoSSL MCR's), 'none' = vanilla ProtoViT",
+    )
     parser.add_argument("--no-pos-weight", action="store_true", help="unweighted cross entropy (vanilla ProtoViT)")
     parser.add_argument("--float32", action="store_true", help="no bfloat16 autocast")
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
@@ -146,6 +152,7 @@ def main() -> None:
         num_workers=args.num_workers,
         seed=args.seed,
         pos_weight=not args.no_pos_weight,
+        subprototype_max_cos=args.subprototype_max_cos,
         autocast_dtype=None if args.float32 else "bfloat16",
         log_every=args.log_every,
         max_batches=args.max_batches,

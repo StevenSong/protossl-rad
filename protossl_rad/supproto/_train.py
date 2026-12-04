@@ -39,6 +39,9 @@ class TrainConfig:
     num_workers: int = 16
     seed: int = 0
     weights: LossWeights = field(default_factory=LossWeights)
+    # ProtoSSL MCR's cap on the cosine between two subprototypes of a prototype (dinov2-protossl
+    # proto.subprototype_max_cos), so both arms' banks train under it. None = vanilla ProtoViT, no cap
+    subprototype_max_cos: float | None = 0.9
     pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
     autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
     log_every: int = 50
@@ -267,7 +270,13 @@ def train(
                 with _autocast(device, config.autocast_dtype):
                     logits, match = ddp(images)
                 terms = supproto_losses(
-                    model, logits.float(), match, labels, weights=config.weights, pos_weight=pos_weight
+                    model,
+                    logits.float(),
+                    match,
+                    labels,
+                    weights=config.weights,
+                    pos_weight=pos_weight,
+                    subprototype_max_cos=config.subprototype_max_cos,
                 )
                 loss = torch.stack(list(terms.values())).sum()
                 optimizer.zero_grad(set_to_none=True)
