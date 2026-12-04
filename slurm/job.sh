@@ -68,7 +68,7 @@ setup_commit() {
     git -C "$dir" -c init.templateDir= submodule -q update --init --depth 1
     local uv
     uv=$("$dir/envs/install-uv.sh")
-    (cd "$dir" && unset VIRTUAL_ENV && "$uv" sync --locked --no-dev --group test --group debug --all-extras)
+    (cd "$dir" && unset VIRTUAL_ENV && "$uv" sync --locked --no-dev --group test --all-extras)
     touch "$dir/.ready"
   fi
   flock -u 9

@@ -339,13 +339,7 @@ dicom = [
 ]
 
 [package.dev-dependencies]
-debug = [
-    { name = "py-spy" },
-    { name = "pystack" },
-]
 dev = [
-    { name = "py-spy" },
-    { name = "pystack" },
     { name = "pytest" },
 ]
 test = [
@@ -367,25 +361,8 @@ requires-dist = [
 provides-extras = ["dicom"]
 
 [package.metadata.requires-dev]
-debug = [
-    { name = "py-spy" },
-    { name = "pystack" },
-]
-dev = [
-    { name = "py-spy" },
-    { name = "pystack" },
-    { name = "pytest" },
-]
+dev = [{ name = "pytest" }]
 test = [{ name = "pytest" }]
-
-[[package]]
-name = "py-spy"
-version = "0.4.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/59/6e/55358d97f53c187301e25e3c5f95fca6c161b3677209f3653ce6c08df05e/py_spy-0.4.4.tar.gz", hash = "sha256:f8999a122ca2e17875e76114216b3821429f22e0a5d76c10a0a3ff966dca5f3b", size = 423645, upload-time = "2026-11-19T19:09:26.831Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/67/48/7e1e82c5e8f8d8c26c1c0be4e4ea47e546ea473ac56c7b69cf61b0495bd8/py_spy-0.4.4-py2.py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:286a9ab113d255ffc10bf7e7fe2ae78c82d0dedb95259888e72935cdbd8f41d2", size = 2985738, upload-time = "2026-11-19T19:09:18.927Z" },
-]
 
 [[package]]
 name = "pydicom"
@@ -432,26 +409,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/99/db/78efc8c06522595bfa4c17e630a5ca53673b90cca97ad54f37584eea1d35/pylibjpeg_openjpeg-2.6.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3e8ee9e5bd3b62766ca98fc143cd340633e60bb14450162426f32688908ad9e8", size = 1995198, upload-time = "2026-09-23T18:41:36.993Z" },
     { url = "https://files.pythonhosted.org/packages/30/72/cb83b6df15d339450367417435482acaf7b737d719e9fc86e28ae19d0614/pylibjpeg_openjpeg-2.6.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:69fca4af8144dd2f6920d74d8907e0b305302f6cebba3fcb1ac68e37e10e082f", size = 1993698, upload-time = "2026-09-23T18:41:46.331Z" },
     { url = "https://files.pythonhosted.org/packages/ec/3b/de5a5a3f9b298ce299d99eeb92e6f1c78f9babcf4f6b486f6ccfa5489d52/pylibjpeg_openjpeg-2.6.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:80662c9de26570845380ca3c64b47c2124510b1e28dd9f3ffcdf8e1fb1a5ab1e", size = 2002377, upload-time = "2026-09-23T18:41:55.907Z" },
-]
-
-[[package]]
-name = "pystack"
-version = "1.7.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f4/5a/2b77ef5f45704f19f4f8395ef725c0904fab17f0f69f6ef0f78c5d4f7a9a/pystack-1.7.2.tar.gz", hash = "sha256:4e0dfc922ed04302f2efa3e4c42c394bc275506a19449c92edd2c92168544e0b", size = 110981, upload-time = "2026-09-24T22:00:59.281Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/d3/10011c7e8e5f46f6a7c285eac31952ccc84c608f91817ad2d60e520be8ce/pystack-1.7.2-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3aaab546af6def48fb05766d3246263bda3b0932038f510b6c7d23b8c04283db", size = 6782008, upload-time = "2026-09-24T22:00:17.861Z" },
-    { url = "https://files.pythonhosted.org/packages/21/38/37d3b3bdfc15dc8b6181760ebe83bbbd647c7645a2f333c3c01e659528d3/pystack-1.7.2-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:70cedce62d175bdc50cd6fec12da960f8a64e62f2fd1ed6b6c9455e3669a77be", size = 7359545, upload-time = "2026-09-24T22:00:21.876Z" },
-    { url = "https://files.pythonhosted.org/packages/bb/97/164c8a069c153547efb332c3dcd9b624c7e035cc733082ca75263b473f5d/pystack-1.7.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:bd087ceafce24beee3c57ab174dc8eb66f8f1b4953ee1b57f3479b3c615e8676", size = 6788011, upload-time = "2026-09-24T22:00:23.996Z" },
-    { url = "https://files.pythonhosted.org/packages/5d/33/5450d62892faba1e03ab2f5b544e6de27efa71e853337d8993e3955225cf/pystack-1.7.2-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:ab389cf1955a5e3aeae4728c826a41286627427ad0030b0578f1a51dba9b4423", size = 7363521, upload-time = "2026-09-24T22:00:27.645Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/0d/a0cdc358b54b250b375764bc81fa773d9511b1a3a31480a1d5d31c4ae9a2/pystack-1.7.2-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1d9bea3833fe74acece47a904bf1728a01daafae44cb1432e4c94c5312d6869b", size = 6739601, upload-time = "2026-09-24T22:00:29.455Z" },
-    { url = "https://files.pythonhosted.org/packages/c8/66/9eb0186ba5fb2f204cf2edd945ab26fab9f4dea9bf43b31c17a15ed66758/pystack-1.7.2-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:3bb4953a52d7a8bc4c6070a2e5d5935e0755dc90d2a65fdd46ce38864f8aae5f", size = 7307143, upload-time = "2026-09-24T22:00:33.331Z" },
-    { url = "https://files.pythonhosted.org/packages/16/a4/7ff28b24e8b5ec7a163a409f07ad17e30b3f85062d787b78db7dcdc70f0d/pystack-1.7.2-cp313-cp313t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7e19baa3cc8c3f8a6bfaf1ab50796c69093dcb8ec0b1ff06b53c91a72ebe518f", size = 6816189, upload-time = "2026-09-24T22:00:35.256Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/ba/3a90844d91796060d0aa0a00995b25369b1d8472542cea25efb47235d73f/pystack-1.7.2-cp313-cp313t-musllinux_1_2_x86_64.whl", hash = "sha256:a33aff7ba0c577f421b42ee5d7a84bdaa06b653e57a00e4911d969c345351994", size = 7384008, upload-time = "2026-09-24T22:00:39.121Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/0c/2b5ce024418e2c22987da9743de320d2b94774b77e95e7121e274fa8252a/pystack-1.7.2-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:47ef39b1e485dd8bc12b3374dae3015d8a75ab2cfe8e5043d5add03e1686c5d7", size = 6820729, upload-time = "2026-09-24T22:00:41.602Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/03/9cb90f024975329b7537f6a38a93ca2cefeb57137d1a149053c7253816c5/pystack-1.7.2-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:97d77c20868c81169da8115a60696aa8d04aab4b0f0446fe1cddda68c2c75bc6", size = 7386377, upload-time = "2026-09-24T22:00:45.277Z" },
-    { url = "https://files.pythonhosted.org/packages/d1/af/d49176c6ee66f98d69e0155acfabee7e1c55f3642611254d7e3ba2be768f/pystack-1.7.2-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9bfbb44ef1adc1088f7ca4918f3e74a732e964294790dfc9a0bae400dd4f7c46", size = 6821897, upload-time = "2026-09-24T22:00:47.096Z" },
-    { url = "https://files.pythonhosted.org/packages/39/d2/f1c5fcf8c0d8ccc223926e5a5dfbba889d426da90e185c54d097d721965f/pystack-1.7.2-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:a93969542cc17a19ae98f964e97bc49f81477e48a6a812c8c11d4d62351d9fd2", size = 7386837, upload-time = "2026-09-24T22:00:51.374Z" },
 ]
 
 [[package]]

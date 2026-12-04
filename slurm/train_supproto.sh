@@ -11,7 +11,7 @@
 # dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here: node-local
 # ~/protossl-rad-run/train/<job-id>/. When the job ends, the metrics, both exports and the push provenance (and on a
 # collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) are published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/,
-# as far as they exist. If training stalls, slurm/dump_on_stall.sh prints every rank's native stacks to the job log.
+# as far as they exist.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
@@ -45,9 +45,7 @@ export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_
 # The watchdog then aborts the process; this prints every thread's Python stack to the log first, i.e. where a rank
 # that stopped issuing collectives is blocked
 export PYTHONFAULTHANDLER=1
-# Each rank's PID, for slurm/dump_on_stall.sh. outside the output dir too
-pids=$out.pids
-mkdir -p "$out" "$traces" "$pids"
+mkdir -p "$out" "$traces"
 echo "$SLURM_NTASKS GPUs, output_dir $out"
 
 dest=$shared/train/$SLURM_JOB_ID
@@ -57,11 +55,9 @@ publish() { # src, name: one copy, visible only once complete
   mv "$dest/.$2.tmp" "$dest/$2"
   echo "published $dest/$2"
 }
-watcher=''
 # Also when training fails: the metrics so far and any NCCL traces.
 publish_outputs() {
   local rc=$? f
-  [[ -n $watcher ]] && kill "$watcher" 2>/dev/null || true
   for f in metrics.jsonl push.pt protossl_export_prepush.pth protossl_export_push.pth; do
     [[ -e $out/$f ]] && publish "$out/$f" "$f"
   done
@@ -75,8 +71,8 @@ trap publish_outputs EXIT
 # Runs as each srun task: the GPU SLURM_LOCALID among the node's visible GPUs (train_supproto picks the same one),
 # the task pinned to that GPU's socket.
 train_task() {
-  local out=$1 pids=$2
-  shift 2
+  local out=$1
+  shift
   local gpus idx bus first pkg cpus
   IFS=, read -ra gpus <<<"$CUDA_VISIBLE_DEVICES"
   idx=${gpus[$SLURM_LOCALID]}
@@ -87,15 +83,9 @@ train_task() {
   pkg=$(cat "/sys/devices/system/cpu/cpu$first/topology/physical_package_id")
   cpus=$(grep -lx "$pkg" /sys/devices/system/cpu/cpu[0-9]*/topology/physical_package_id |
     sed -E 's|.*/cpu([0-9]+)/.*|\1|' | sort -n | paste -sd,)
-  echo "$(hostname) rank $SLURM_PROCID: GPU $idx ($bus), socket $pkg, pid $$"
-  echo $$ >"$pids/$SLURM_PROCID" # exec keeps the PID
-  exec taskset -c "$cpus" python -m protossl_rad.tools.train_supproto --output-dir "$out" --allow-ptrace "$@"
+  echo "$(hostname) rank $SLURM_PROCID: GPU $idx ($bus), socket $pkg"
+  exec taskset -c "$cpus" python -m protossl_rad.tools.train_supproto --output-dir "$out" "$@"
 }
 
-# Stall = no metrics for 5 min: a healthy run logs every few seconds (the full push may trip it once, a harmless
-# dump), and its 3 dumps then land before the NCCL watchdog's 10 min timeout aborts the hung ranks.
-"$(dirname "${BASH_SOURCE[0]}")/dump_on_stall.sh" "$out/metrics.jsonl" "$pids" 300 &
-watcher=$!
-
 srun --kill-on-bad-exit=1 --cpu-bind=none \
-  bash -c "set -euo pipefail; $(declare -f train_task); train_task $(printf '%q ' "$out" "$pids" "$@")"
+  bash -c "set -euo pipefail; $(declare -f train_task); train_task $(printf '%q ' "$out" "$@")"

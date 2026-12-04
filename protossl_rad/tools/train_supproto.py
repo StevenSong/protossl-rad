@@ -10,7 +10,6 @@ Under srun (SLURM_NTASKS > 1, one node) or torchrun the processes train with DDP
 """
 
 import argparse
-import ctypes
 import os
 
 import torch
@@ -43,17 +42,6 @@ DINOV2_VITB14 = {
 }
 # 14 labels x 147 = 2058 prototypes, the nearest multiple of 14 to ProtoSSL MCR's 2048
 N_PROTOTYPES_PER_LABEL = 147
-
-
-def allow_ptrace() -> None:
-    """
-    let any process of this user attach a debugger (pystack, py-spy) to this one: with Yama ptrace_scope 1 only ancestors may,
-    and slurm/train_supproto.sh's stall watcher isn't an ancestor of the srun tasks
-    """
-    pr_set_ptracer, pr_set_ptracer_any = 0x59616D61, ctypes.c_ulong(-1)
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(pr_set_ptracer, pr_set_ptracer_any, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) failed")
 
 
 def init_distributed() -> torch.device:
@@ -112,16 +100,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--float32", action="store_true", help="no bfloat16 autocast")
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
     parser.add_argument("--max-batches", type=int, help="smoke tests: cap the batches of every loop")
-    parser.add_argument(
-        "--allow-ptrace", action="store_true", help="let other processes of this user attach pystack or py-spy (hang diagnosis)"
-    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    if args.allow_ptrace:
-        allow_ptrace()
     device = init_distributed()
     rank = dist.get_rank() if dist.is_initialized() else 0
     if rank == 0 and os.path.isdir(args.output_dir) and os.listdir(args.output_dir):
