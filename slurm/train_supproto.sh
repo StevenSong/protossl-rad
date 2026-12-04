@@ -9,8 +9,9 @@
 #
 # One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole nodes) of
 # dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here: node-local
-# ~/protossl-rad-run/train/<job-id>/. When training ends, the metrics, both exports and the push provenance are
-# published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/.
+# ~/protossl-rad-run/train/<job-id>/. When the job ends, the metrics, both exports and the push provenance (and on a
+# collective timeout, every rank's NCCL flight recorder dump) are published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/,
+# as far as they exist.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
@@ -31,8 +32,33 @@ export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export OMP_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2)) OPENBLAS_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2))
 # CUDA device indices = nvidia-smi indices = Slurm's CUDA_VISIBLE_DEVICES (PCI bus order).
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-mkdir -p "$out"
+# NCCL flight recorder: on a collective timeout every rank dumps its recent collectives, the only record of which
+# collective each rank was in. outside the output dir, which train_supproto requires to be empty
+traces=$out.nccl-traces
+export TORCH_NCCL_TRACE_BUFFER_SIZE=${TORCH_NCCL_TRACE_BUFFER_SIZE:-2000} TORCH_NCCL_DUMP_ON_TIMEOUT=1
+export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_FR_DUMP_TEMP_FILE later)
+mkdir -p "$out" "$traces"
 echo "$SLURM_NTASKS GPUs, output_dir $out"
+
+dest=$shared/train/$SLURM_JOB_ID
+publish() { # src, name: one copy, visible only once complete
+  mkdir -p "$dest"
+  cp "$1" "$dest/.$2.tmp"
+  mv "$dest/.$2.tmp" "$dest/$2"
+  echo "published $dest/$2"
+}
+# Also when training fails: the metrics so far and any NCCL traces.
+publish_outputs() {
+  local rc=$? f
+  for f in metrics.jsonl push.pt protossl_export_prepush.pth protossl_export_push.pth; do
+    [[ -e $out/$f ]] && publish "$out/$f" "$f"
+  done
+  for f in "$traces"/*; do
+    [[ -e $f ]] && publish "$f" "nccl-traces.${f##*/}"
+  done
+  exit "$rc"
+}
+trap publish_outputs EXIT
 
 # Runs as each srun task: the GPU SLURM_LOCALID among the node's visible GPUs (train_supproto picks the same one),
 # the task pinned to that GPU's socket.
@@ -55,14 +81,3 @@ train_task() {
 
 srun --kill-on-bad-exit=1 --cpu-bind=none \
   bash -c "set -euo pipefail; $(declare -f train_task); train_task $(printf '%q ' "$out" "$@")"
-
-dest=$shared/train/$SLURM_JOB_ID
-mkdir -p "$dest"
-publish() { # one copy, visible only once complete
-  cp "$out/$1" "$dest/.$1.tmp"
-  mv "$dest/.$1.tmp" "$dest/$1"
-  echo "published $dest/$1"
-}
-for f in metrics.jsonl push.pt protossl_export_prepush.pth protossl_export_push.pth; do
-  publish "$f"
-done
