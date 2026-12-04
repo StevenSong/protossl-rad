@@ -127,10 +127,10 @@ def greedy_match(
     chunk_size: number of prototypes matched at once. the (B, N, chunk, K) similarity tensor is the peak memory
     in forward and (per chunk) in backward
     tie_tolerance: similarities within this of a step's best count as tied, and the lowest-numbered subprototype
-    wins. a pushed prototype, its subprototypes numbered along their patch chain (supproto push), then matches its
-    source patches again: there all its subprototypes tie at cosine 1, and the exact argmax lets numerical noise pick
-    a start mid-chain, from which the window around the last patch can't reach the rest. None: ProtoViT's exact
-    argmax, as in training
+    wins. a projected prototype, its subprototypes numbered along their patch chain (supproto._project), then
+    matches its source patches again: there all its subprototypes tie at cosine 1, and the exact argmax lets numerical
+    noise pick a start mid-chain, from which the window around the last patch can't reach the rest. None: ProtoViT's
+    exact argmax, as in training
     """
     n_images, n_patches, dim = tokens.shape
     n_protos, n_sub, _ = prototypes.shape

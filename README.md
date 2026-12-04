@@ -5,6 +5,9 @@ ProtoSSL on radiology images. The package `protossl_rad` holds:
 - `datasets`: chest X-ray datasets and the PNG image cache (`PROTOSSL_RAD_CACHE_DIR`, default `~/.cache/protossl-rad`)
 - `prototypes`: ProtoViT-style prototype layers (greedy subprototype matching, prototype bank)
 - `models`: a standalone DINOv2-compatible ViT and `load_pretrained` for ProtoSSL exports (`protossl-vit-v1`)
+- `supproto`: SupProto (ProtoViT supervised on report labels), its training and projection
+- `downstream`: prototype assignment, embeddings and the linear probe of the downstream stages
+- `trainer`: the pipeline stages (below)
 - `tools`: image caching, cache checks, label sets, linear probes, prototype usage
 
 The pretraining images and report labels come from versioned label sets on the shared storage, see
@@ -14,65 +17,89 @@ Pretraining runs in the DINOv2 fork [StevenSong/dinov2-protossl](https://github.
 repo installs this package from GitHub at a pinned commit and exports weights in the format `protossl_rad.models` loads.
 This repo also hosts the supervised prototype (SupProto) models built on those weights.
 
-## SupProto MCR
+## Pipeline stages
 
-`protossl_rad.supproto` is ProtoViT trained on a label set's binary CheXbert labels, from the ImageNet DINOv2
-ViT-B/14, with the same prototype bank as ProtoSSL MCR (14 labels x 147 prototypes). It runs ProtoViT's warm and
-joint stages, then one class-restricted push over the training images. ProtoViT's slots and last-layer stages are
-not run, because downstream trains its own classifier on the bank.
+`python -m protossl_rad.trainer --pipeline-stage <stage>` runs one stage of ProtoSSL's ECG pipeline
+([StevenSong/ProtoSSL](https://github.com/StevenSong/ProtoSSL), `protossl.trainer`) on chest X-rays. Each stage reads
+the previous stage's output through `--pretrained-weights` / `--pretrained-weights-sha256`, and writes its model as
+`protossl_export.pth` (`protossl-vit-v1`):
+
+| stage | from | writes |
+| --- | --- | --- |
+| `learn-prototypes-supervised` | DINOv2 backbone weights | the trained, latent (not projected) bank |
+| `project-prototypes-supervised` | an export with a labelled bank | `projection.pt`, the projected bank |
+| `learn-prototype-assignments` | any export's bank | `assignment.pt`, n prototypes per label from the bank |
+| `compute-embeddings` | any export | `embeddings.pt`, image-level prototype activations on train / val / test |
+
+The data is either a label set (`--label-set`, `--label-set-sha256`, plus `--dataset NAME ROOT` for each of its
+datasets: upstream, CheXbert labels) or one downstream dataset (`--dataset NAME ROOT`). Every stage also writes
+`metrics.jsonl`, and each export's `meta` records the stage's provenance. `slurm/trainer.sh` runs one stage and
+publishes its outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
+
+### SupProto MCR
+
+`protossl_rad.supproto` is ProtoViT trained on a label set's binary CheXbert labels, starting from the ImageNet
+DINOv2 ViT-B/14, with the same prototype bank as ProtoSSL MCR (14 labels x 147 prototypes). learn-prototypes-supervised
+runs ProtoViT's warm and joint stages. project-prototypes-supervised then runs ProtoViT's push: one class-restricted
+projection over the training images. ProtoViT's slots and last-layer stages are not run, because downstream trains its
+own classifier on the bank.
 
 The compute matches ProtoSSL MCR: global batch 320 (1 node, 4 GPUs x 80) for 50 epochs, split 17 warm + 33 joint as
 ProtoViT's 5 + 10. The joint lr steps x0.1 halfway, after 17 joint epochs. Each image is one ProtoSSL MCR global
 crop: 518 px, scale 0.5-1, RAD-DINO's CXR augmentation. The cross entropy weights each label's positives by
 n_neg / n_pos.
 
-    slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/train_supproto.sh \
-        --label-set /shared/gpudata/songs1/protossl-rad-shared/label-sets/mcr-v1 \
-        --label-set-sha256 a3a862eb3af1647b0a0de0a631ab246b17d105207310d88a178b4174b5c61820 \
-        --dataset chexpertplus /opt/gpudata/cxr/chexpertplus \
-        --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr \
-        --dataset rexgradient /opt/gpudata/cxr/rexgradient \
-        --pretrained /opt/gpudata/models/dinov2/dinov2_vitb14_pretrain.pth \
-        --pretrained-sha256 0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73
+    label_set="--label-set /shared/gpudata/songs1/protossl-rad-shared/label-sets/mcr-v1
+        --label-set-sha256 a3a862eb3af1647b0a0de0a631ab246b17d105207310d88a178b4174b5c61820
+        --dataset chexpertplus /opt/gpudata/cxr/chexpertplus --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr
+        --dataset rexgradient /opt/gpudata/cxr/rexgradient"
+    slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
+        --pipeline-stage learn-prototypes-supervised $label_set \
+        --pretrained-weights /opt/gpudata/models/dinov2/dinov2_vitb14_pretrain.pth \
+        --pretrained-weights-sha256 0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73
+    slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
+        --pipeline-stage project-prototypes-supervised $label_set \
+        --pretrained-weights <the first job's protossl_export.pth> --pretrained-weights-sha256 <its sha256>
 
-The job publishes the following to `/shared/gpudata/songs1/protossl-rad-shared/train/<job-id>/`:
-- `protossl_export_prepush.pth` and `protossl_export_push.pth`: `protossl-vit-v1` exports of the bank before and
-  after the push. `meta` holds `objective`, `label_names`, `n_prototypes_per_label` and the run's provenance.
-- `push.pt`: the image and patches each prototype was pushed to.
-- `metrics.jsonl`: loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR + ReXGradient val)
-  after every epoch and after the push.
+Upstream, `metrics.jsonl` has loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR +
+ReXGradient val) after every epoch and after the projection. `projection.pt` records the image and patches each
+prototype was projected to.
 
-## Downstream transfer
+### Downstream transfer
 
-`protossl_rad.downstream` transfers a pretrained bank (a ProtoSSL MCR export, or SupProto MCR's pushed export) to
-a downstream dataset never used in pretraining, following the ECG ProtoSSL pipeline without fine-tuning (pila /
-rila there; both run the same steps here):
+Frozen transfer of a pretrained bank to a downstream dataset never used in pretraining follows ProtoSSL's ila
+experiments: pila from a ProtoSSL MCR export, rila from SupProto MCR's projected export. Both run the same stages, with
+no fine-tuning:
 
-1. activations of every prototype on the downstream training images;
-2. per (prototype, label), a robust effect size of the activations on positive vs negative images (trimmed means,
-   winsorized stds, negatives resampled to the positives' count, 10 repeats). Then the assignment of 14 prototypes per
-   label, each prototype to at most one label, that maximizes the summed effect size;
-3. a class-restricted push of the assigned prototypes onto the training images (see the push note below);
-4. a logistic regression probe on the pushed prototypes' activations (L2 picked by val macro AUROC), scored on test:
-   AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
+1. learn-prototype-assignments: the activations of every prototype on the downstream training images. Then, per
+   (prototype, label), a robust effect size of the activations on positive vs negative images (trimmed means,
+   winsorized stds, negatives resampled to the positives' count, 10 repeats). Then the assignment of 14 prototypes
+   per label (`--n-prototypes-per-label`), each prototype to at most one label, that maximizes the summed effect size
+   (`ilp_effect_size`).
+2. project-prototypes-supervised: a class-restricted projection of the assigned prototypes onto the training images
+   (see the note below).
+3. compute-embeddings: the projected prototypes' activations on train / val / test.
+4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (L2 picked by val macro AUROC), scored
+   on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
 
-        slurm/submit.sh --gres=gpu:1 -- slurm/downstream_frozen.sh \
-            --pretrained <protossl-vit-v1 export> --pretrained-sha256 <its sha256> \
-            --dataset <downstream dataset> <its root>
+`slurm/ila.sh` chains them in one 1-GPU job:
 
-The job publishes `report.json`, `assigned_bank.pt` (source prototype ids per label, the assigned prototypes before
-and after the push, push provenance), `probs.pt` and `features.pt` to
-`/shared/gpudata/songs1/protossl-rad-shared/downstream/<job-id>/`. Downstream datasets go in
+    slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <pila|rila> <protossl-vit-v1 export> <its sha256> \
+        --dataset <downstream dataset> <its root>
+
+It publishes each stage's outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<exp>/<stage>/`, with
+the probe's `report.json` and `probs.pt` under `probe/`. Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (none yet).
 
-### Matching after a push
+### Matching after a projection
 
-A pushed prototype's subprototypes all have cosine 1 to their source patches, so ProtoViT's greedy matching ties
-there, and numerical noise can start the chain mid-way and strand the rest (the window only follows the last patch).
-So the push (SupProto MCR's and the downstream one) renumbers each prototype's subprototypes along its patch chain, and
-a pushed bank matches with a tie tolerance (1e-4: within it, the lowest-numbered subprototype wins). Each pushed
-prototype then matches its source patches again. Training, and every bank that hasn't been pushed, matches exactly as
-ProtoViT. Post-push exports record the tolerance (`prototype_bank.tie_tolerance`).
+A projected prototype's subprototypes all have cosine 1 to their source patches, so ProtoViT's greedy matching ties
+there. Numerical noise can then start the chain mid-way and strand the rest (the window only follows the last patch).
+So the projection (upstream and downstream) renumbers each prototype's subprototypes along its patch chain. A projected
+bank also matches with a tie tolerance: 1e-4, within which the lowest-numbered subprototype wins. Each projected
+prototype then matches its source patches again. Training, and every bank that hasn't been projected, matches exactly
+as ProtoViT. Projected exports record the tolerance (`prototype_bank.tie_tolerance`). Exports from before the stage
+names record `pushed` instead of `projected`; the trainer reads both.
 
 ## Environment
 

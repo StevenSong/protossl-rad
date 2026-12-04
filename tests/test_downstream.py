@@ -1,6 +1,4 @@
 import itertools
-import json
-import os
 
 import numpy as np
 import pytest
@@ -11,16 +9,14 @@ from protossl_rad.downstream import (
     assign_prototypes,
     assigned_supproto,
     association_matrix,
-    bank_activations,
+    compute_embeddings,
     probe,
-    run_frozen,
     solve_assignment,
     trimmed_mean_and_robust_std,
 )
 from protossl_rad.models import VisionTransformer
 from protossl_rad.probing import average_precision
 from protossl_rad.prototypes import PrototypeBank
-from protossl_rad.supproto._push import TIE_TOLERANCE
 
 VIT = {"img_size": 56, "patch_size": 14, "embed_dim": 32, "depth": 2, "num_heads": 4, "layerscale": 1e-5}
 N_LABELS, K = 3, 4
@@ -182,10 +178,10 @@ def test_assign_prototypes_counts():
     y = (torch.rand(50, 3, generator=gen) < 0.4).long()
     y[0, 2] = UNKNOWN_LABEL
     out = assign_prototypes(a, y, 2)
-    assert out.indices.shape == (3, 2)
+    assert out.selected_indices_by_class.shape == (3, 2)
     assert out.n_positive.tolist() == (y == 1).sum(0).tolist()
     assert out.n_negative.tolist() == (y == 0).sum(0).tolist()
-    assert out.association.shape == (12, 3)
+    assert out.association_matrix.shape == (12, 3) and out.valid_class_mask.all()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -254,16 +250,16 @@ def test_assigned_supproto_takes_the_assigned_prototypes():
     assert model.prototype_labels.tolist() == [0, 0, 1, 1, 2, 2]
 
 
-def test_bank_activations_match_the_supproto_forward():
+def test_embeddings_match_the_supproto_forward():
     vit, bank = make_backbone_and_bank()
     data = Toy(6)
     loader = torch.utils.data.DataLoader(data, batch_size=4)
-    out = bank_activations(vit, bank, loader, torch.device("cpu"), autocast_dtype=None)
-    assert out["activations"].shape == (6, 12)
+    out = compute_embeddings(vit, bank, loader, torch.device("cpu"), autocast_dtype=None)
+    assert out["embeddings"].shape == (6, 12)
     model = assigned_supproto(vit, bank, torch.arange(12).view(3, 4))
     with torch.no_grad():
         _, match = model(data.images)
-    torch.testing.assert_close(out["activations"], match.activations)
+    torch.testing.assert_close(out["embeddings"], match.activations)
     torch.testing.assert_close(out["labels"], data.labels)
     assert out["source_ids"].tolist() == [0, 0, 1, 1, 2, 2]
 
@@ -282,58 +278,6 @@ def test_probe_single_l2_and_bootstrap():
     assert set(r["auprc_ci"]) == {"a", "b"}
     report, _ = probe(x, y, ids, ["a", "b"], n_boot=0)
     assert len(report["val_macro_auroc_by_l2"]) > 1 and "macro_auroc_ci" not in report["parts"]["test"]
-
-
-def test_run_frozen_end_to_end(tmp_path):
-    vit, bank = make_backbone_and_bank(n_prototypes=12)
-    source = bank.prototypes.detach().clone()
-    datasets = {"train": Toy(16, seed=0), "val": Toy(8, seed=1), "test": Toy(10, seed=2)}
-    report = run_frozen(
-        backbone=vit,
-        bank=bank,
-        datasets=datasets,
-        label_names=["a", "b", "c"],
-        n_per_label=2,
-        output_dir=str(tmp_path),
-        device=torch.device("cpu"),
-        batch_size=4,
-        num_workers=0,
-        n_boot=20,
-        meta={"objective": "toy"},
-    )
-    for f in ["assigned_bank.pt", "features.pt", "probs.pt", "report.json"]:
-        assert os.path.exists(tmp_path / f)
-    with open(tmp_path / "report.json") as f:
-        assert json.load(f) == json.loads(json.dumps(report))
-    torch.testing.assert_close(bank.prototypes, source)  # the source bank is untouched
-
-    saved = torch.load(tmp_path / "assigned_bank.pt", weights_only=True)
-    indices = saved["source_indices"]
-    assert indices.shape == (3, 2) and len(indices.flatten().unique()) == 6
-    torch.testing.assert_close(saved["prototypes_assigned"], source[indices.flatten()])
-    assert report["push"]["pushed"] == 6
-
-    # each pushed prototype is its source image's tokens at the matched patches, from an image positive for the
-    # prototype's label (the unknown label of image 2 doesn't count), and with the push's tie tolerance it matches
-    # those patches again there
-    assert saved["tie_tolerance"] == TIE_TOLERANCE and report["push"]["tie_tolerance"] == TIE_TOLERANCE
-    assert report["push"]["source_reproduced"] == 1.0
-    assert report["push"]["source_activation_min"] == pytest.approx(1.0, abs=1e-5)
-    push = saved["push"]
-    train = datasets["train"]
-    model = assigned_supproto(vit, bank, indices)
-    for p in range(6):
-        image = int(push["indices"][p])
-        assert train.labels[image, p // 2] == 1
-        with torch.no_grad():
-            tokens = model.tokens(train.images[image : image + 1])[0]
-        torch.testing.assert_close(saved["prototypes_pushed"][p], tokens[push["patches"][p]])
-    features = torch.load(tmp_path / "features.pt", weights_only=True)
-    assert features["train"]["activations"].shape == (16, 6) and features["test"]["activations"].shape == (10, 6)
-    assert report["splits"]["train"]["patients"] == 8
-    assert report["meta"] == {"objective": "toy"}
-    assert set(report["probe"]["parts"]) == {"test"}
-    assert torch.load(tmp_path / "probs.pt", weights_only=True)["test"].shape == (10, 3)
 
 
 def test_assigned_supproto_matches_as_its_source():

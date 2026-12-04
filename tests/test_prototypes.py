@@ -352,7 +352,7 @@ def test_half_precision_runs():
 
 
 def chain_case():
-    # a pushed prototype on its source image: 4 subprototypes copied from a row of 4 adjacent patches (row 0, columns
+    # a projected prototype on its source image: 4 subprototypes copied from a row of 4 adjacent patches (row 0, columns
     # 0-3 of a 3x6 grid, numbered along the row), cosine 1 up to tiny noise. the noise makes subprototype 2 the exact
     # argmax and 3 its best neighbor, from where column 1 is out of reach
     gen = torch.Generator().manual_seed(0)
@@ -365,7 +365,7 @@ def chain_case():
     return tokens, protos[None]
 
 
-def test_tie_tolerance_reproduces_a_pushed_chain():
+def test_tie_tolerance_reproduces_a_projected_chain():
     tokens, protos = chain_case()
     exact = greedy_match(tokens, protos, (3, 6), radius=1)
     assert exact.activations.item() < 0.9  # stranded: 2 -> 3, then column 1 isn't next to column 3

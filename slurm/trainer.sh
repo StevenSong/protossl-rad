@@ -1,26 +1,34 @@
 #!/usr/bin/env bash
-# SupProto pretraining (protossl_rad.tools.train_supproto), one srun task per GPU on one node. Run it through
-# slurm/submit.sh; 1 whole node, 4 GPUs x 80 = ProtoSSL MCR's global batch of 320:
+# One stage of ProtoSSL's pipeline (protossl_rad.trainer --pipeline-stage), one srun task per GPU on one node. Run it
+# through slurm/submit.sh. learn-prototypes-supervised: 1 whole node, 4 GPUs x 80 = ProtoSSL MCR's global batch of 320:
 #
-#   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/train_supproto.sh \
+#   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
+#     --pipeline-stage learn-prototypes-supervised \
 #     --label-set <label set dir> --label-set-sha256 <its images.csv sha256> \
 #     --dataset chexpertplus <root> --dataset mimic-cxr <root> --dataset rexgradient <root> \
-#     --pretrained <dinov2_vitb14_pretrain.pth> --pretrained-sha256 <sha256> [other train_supproto options]
+#     --pretrained-weights <dinov2_vitb14_pretrain.pth> --pretrained-weights-sha256 <sha256> [other trainer options]
 #
-# One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole nodes) of
-# dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here: node-local
-# ~/protossl-rad-run/train/<job-id>/. When the job ends, the metrics, both exports and the push provenance (and on a
-# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) are published to PROTOSSL_RAD_SHARED_ROOT/train/<job-id>/,
-# as far as they exist.
+# project-prototypes-supervised runs the same way on fewer GPUs if wanted; the other stages take 1 GPU, 1 task
+# (--gres=gpu:1). One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole
+# nodes) of dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here:
+# node-local ~/protossl-rad-run/runs/<job-id>/<stage>/. When the job ends, every file the stage wrote (and on a
+# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published to
+# PROTOSSL_RAD_SHARED_ROOT/runs/<job-id>/<stage>/.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
   { echo "run through slurm/submit.sh (needs a Slurm job and slurm/job.sh's env)" >&2; exit 1; }
-(($#)) || { echo "usage: slurm/train_supproto.sh <train_supproto options, without --output-dir>" >&2; exit 1; }
+usage="usage: slurm/trainer.sh --pipeline-stage <stage> <trainer options, without --output-dir>"
+stage=
+args=("$@")
+for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+  [[ ${args[i]} == --pipeline-stage ]] && stage=${args[i + 1]}
+done
+[[ $stage =~ ^[a-z-]+$ ]] || { echo "$usage" >&2; exit 1; }
 
 root=${PROTOSSL_RAD_RUN_ROOT:-$HOME/protossl-rad-run}
 shared=${PROTOSSL_RAD_SHARED_ROOT:-/shared/gpudata/songs1/protossl-rad-shared}
-out=$root/train/$SLURM_JOB_ID
+out=$root/runs/$SLURM_JOB_ID/$stage
 
 ((SLURM_JOB_NUM_NODES == 1)) || { echo "one node only (see the top of this script)" >&2; exit 1; }
 [[ $SLURM_TASKS_PER_NODE =~ ^[0-9]+$ ]] || { echo "unexpected SLURM_TASKS_PER_NODE $SLURM_TASKS_PER_NODE" >&2; exit 1; }
@@ -32,13 +40,13 @@ export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export OMP_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2)) OPENBLAS_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2))
 # CUDA device indices = nvidia-smi indices = Slurm's CUDA_VISIBLE_DEVICES (PCI bus order).
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-# Blocking NCCL communicators, also should init_process_group get a device_id again (train_supproto passes none): with
+# Blocking NCCL communicators, also should init_process_group get a device_id again (the trainer passes none): with
 # one, torch 2.7 makes them nonblocking, and then a collective's launching thread and the NCCL watchdog both complete
 # the comm's NCCL group job (ncclCommGetAsyncError, not synchronized in NCCL 2.30.7 or 2.32.7); the watchdog can end up
 # joining a finished job's thread forever while it holds the lock the next collective needs, which hangs the whole job.
 export TORCH_NCCL_USE_COMM_NONBLOCKING=0
 # NCCL flight recorder: on a collective timeout every rank dumps its recent collectives, the only record of which
-# collective each rank was in. outside the output dir, which train_supproto requires to be empty
+# collective each rank was in. outside the output dir, which the trainer requires to be empty
 traces=$out.nccl-traces
 export TORCH_NCCL_TRACE_BUFFER_SIZE=${TORCH_NCCL_TRACE_BUFFER_SIZE:-2000} TORCH_NCCL_DUMP_ON_TIMEOUT=1
 export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_FR_DUMP_TEMP_FILE later)
@@ -46,20 +54,20 @@ export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_
 # that stopped issuing collectives is blocked
 export PYTHONFAULTHANDLER=1
 mkdir -p "$out" "$traces"
-echo "$SLURM_NTASKS GPUs, output_dir $out"
+echo "$stage: $SLURM_NTASKS GPUs, output_dir $out"
 
-dest=$shared/train/$SLURM_JOB_ID
+dest=$shared/runs/$SLURM_JOB_ID/$stage
 publish() { # src, name: one copy, visible only once complete
   mkdir -p "$dest"
   cp "$1" "$dest/.$2.tmp"
   mv "$dest/.$2.tmp" "$dest/$2"
   echo "published $dest/$2"
 }
-# Also when training fails: the metrics so far and any NCCL traces.
+# Also when the stage fails: the metrics so far and any NCCL traces. Not the .tmp files of unfinished saves.
 publish_outputs() {
   local rc=$? f
-  for f in metrics.jsonl push.pt protossl_export_prepush.pth protossl_export_push.pth; do
-    [[ -e $out/$f ]] && publish "$out/$f" "$f"
+  for f in "$out"/*; do
+    [[ -f $f && $f != *.tmp ]] && publish "$f" "${f##*/}"
   done
   for f in "$traces"/*; do
     [[ -e $f ]] && publish "$f" "nccl-traces.${f##*/}"
@@ -68,7 +76,7 @@ publish_outputs() {
 }
 trap publish_outputs EXIT
 
-# Runs as each srun task: the GPU SLURM_LOCALID among the node's visible GPUs (train_supproto picks the same one),
+# Runs as each srun task: the GPU SLURM_LOCALID among the node's visible GPUs (the trainer picks the same one),
 # the task pinned to that GPU's socket.
 train_task() {
   local out=$1
@@ -84,7 +92,7 @@ train_task() {
   cpus=$(grep -lx "$pkg" /sys/devices/system/cpu/cpu[0-9]*/topology/physical_package_id |
     sed -E 's|.*/cpu([0-9]+)/.*|\1|' | sort -n | paste -sd,)
   echo "$(hostname) rank $SLURM_PROCID: GPU $idx ($bus), socket $pkg"
-  exec taskset -c "$cpus" python -m protossl_rad.tools.train_supproto --output-dir "$out" "$@"
+  exec taskset -c "$cpus" python -m protossl_rad.trainer --output-dir "$out" "$@"
 }
 
 srun --kill-on-bad-exit=1 --cpu-bind=none \

@@ -1,4 +1,4 @@
-# prototype-to-label assignment for downstream transfer, ported from ProtoSSL's ECG pipeline (protossl/models/helpers/
+# the learn-prototype-assignments stage of ProtoSSL's pipeline (assignment strategy ilp_effect_size), ported from ProtoSSL's ECG pipeline (protossl/models/helpers/
 # _prototype_ilp_assigner.py build_association_matrix + solve_assignment_ilp, the "ilp_effect_size" strategy with one
 # label per prototype): a robust effect size per (prototype, label) on the downstream training images, then the
 # assignment of n prototypes per label that maximizes the summed effect size
@@ -7,6 +7,10 @@ from typing import NamedTuple
 
 import numpy as np
 import torch
+
+from ..models import VisionTransformer
+from ..prototypes import PrototypeBank
+from ..supproto import SupProto
 
 # ProtoSSL's settings for ilp_effect_size (PrototypeAssigner.solve_linear_assignment)
 TRIM = 0.10
@@ -18,8 +22,10 @@ WINSOR = (0.01, 0.99)
 
 
 class Assignment(NamedTuple):
-    indices: torch.Tensor  # (C, K) source prototype ids per label, ascending within a label
-    association: torch.Tensor  # (P, C) effect sizes, nan for labels without positives or negatives
+    # ProtoSSL's PrototypeILPAssignmentResult names
+    selected_indices_by_class: torch.Tensor  # (C, K) source prototype ids per label, ascending within a label
+    association_matrix: torch.Tensor  # (P, C) effect sizes, nan for labels without positives or negatives
+    valid_class_mask: torch.Tensor  # (C,) labels with enough positives and a negative
     n_positive: torch.Tensor  # (C,) training images positive for the label
     n_negative: torch.Tensor  # (C,) training images negative for the label (unknown labels are neither)
 
@@ -135,11 +141,35 @@ def assign_prototypes(
     the effect sizes of every prototype on the downstream training images, then the n_per_label best-assigned
     prototypes per label. kwargs go to association_matrix
     """
-    association, _ = association_matrix(activations, labels, seed=seed, **kwargs)
+    association, valid = association_matrix(activations, labels, seed=seed, **kwargs)
     labels = labels.cpu()
     return Assignment(
-        indices=solve_assignment(association, n_per_label),
-        association=association,
+        selected_indices_by_class=solve_assignment(association, n_per_label),
+        association_matrix=association,
+        valid_class_mask=valid,
         n_positive=(labels == 1).sum(dim=0),
         n_negative=(labels == 0).sum(dim=0),
     )
+
+
+@torch.no_grad()
+def assigned_supproto(
+    backbone: VisionTransformer, bank: PrototypeBank, indices: torch.Tensor, chunk_size: int | None = None
+) -> SupProto:
+    """
+    a SupProto whose label l owns the source bank's prototypes indices[l] (C, K), in that order (ProtoSSL's
+    PrototypeAssigner.convert_to_proto_classifier), matched as the source bank (its tie_tolerance). shares the
+    backbone; its last layer is ProtoViT's class connections
+    """
+    n_labels, n_per_label = indices.shape
+    model = SupProto(
+        backbone=backbone,
+        n_labels=n_labels,
+        n_prototypes_per_label=n_per_label,
+        n_subprototypes=bank.n_subprototypes,
+        radius=bank.radius,
+        chunk_size=chunk_size,
+    )
+    model.bank.prototypes.copy_(bank.prototypes[indices.flatten().to(bank.prototypes.device)])
+    model.bank.tie_tolerance = bank.tie_tolerance
+    return model

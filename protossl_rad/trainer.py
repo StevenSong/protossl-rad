@@ -1,0 +1,474 @@
+"""ProtoSSL's pipeline on chest X-rays, one stage per invocation (as ProtoSSL's protossl.trainer --pipeline-stage):
+
+    learn-prototypes-supervised    SupProto (ProtoViT) training, warm + joint, from DINOv2 backbone weights
+    project-prototypes-supervised  class-restricted projection (ProtoViT's push) of an export's labelled bank
+    learn-prototype-assignments    n prototypes per label from any export's bank (ilp_effect_size) -> assigned export
+    compute-embeddings             a bank's image-level activations on train / val / test -> embeddings.pt
+
+    python -m protossl_rad.trainer --pipeline-stage <stage> --output-dir <empty dir> \\
+        --pretrained-weights <weights> --pretrained-weights-sha256 <sha256> <data> [stage options]
+
+<data> is a label set (upstream: --label-set <dir> --label-set-sha256 <its images.csv sha256> and --dataset NAME ROOT
+for each of its datasets) or one downstream dataset (--dataset NAME ROOT). Every stage but
+compute-embeddings writes its model as protossl_export.pth, the next stage's --pretrained-weights. Frozen transfer
+(pila from a ProtoSSL MCR export, rila from a projected SupProto MCR export) is learn-prototype-assignments ->
+project-prototypes-supervised -> compute-embeddings -> protossl_rad.tools.probe_embeddings (slurm/ila.sh).
+learn-prototypes-supervised and project-prototypes-supervised run under DDP (one srun task per GPU on one node, or
+torchrun); the other stages on one process.
+"""
+
+import argparse
+import json
+import os
+from dataclasses import asdict
+
+import torch
+import torch.distributed as dist
+from torch.utils.data import ConcatDataset, DataLoader
+
+from protossl_rad.datasets.cxr import (
+    CHEXBERT_LABELS,
+    DOWNSTREAM_DATASETS,
+    PRETRAIN_VIEWS,
+    make_dataset,
+    make_pretrain_dataset,
+    open_label_set,
+)
+from protossl_rad.datasets.cxr._label_set import file_sha256
+from protossl_rad.defines import RAD_DINO_MEAN, RAD_DINO_STD
+from protossl_rad.downstream import assign_prototypes, assigned_supproto, compute_embeddings, preprocessing_transform
+from protossl_rad.models import EXPORT_FORMAT, VisionTransformer, load_pretrained, make_export
+from protossl_rad.supproto import EXPORT_NAME, SupProto, TrainConfig, project, train
+from protossl_rad.supproto._train import AUTOCAST_DTYPES
+from protossl_rad.supproto._transforms import IMAGE_SIZE, train_transform
+
+STAGES = (
+    "learn-prototypes-supervised",
+    "project-prototypes-supervised",
+    "learn-prototype-assignments",
+    "compute-embeddings",
+)
+# stages that run under DDP; the others refuse more than one process
+DISTRIBUTED_STAGES = ("learn-prototypes-supervised", "project-prototypes-supervised")
+PARTS = ("train", "val", "test")
+# the released dinov2_vitb14_pretrain.pth, with the ViT kwargs ProtoSSL MCR's export records (dinov2-protossl
+# export_protossl.py), so both arms' exports share one ViT config
+DINOV2_VITB14 = {
+    "img_size": 518,
+    "patch_size": 14,
+    "embed_dim": 768,
+    "depth": 12,
+    "num_heads": 12,
+    "mlp_ratio": 4.0,
+    "in_chans": 3,
+    "qkv_bias": True,
+    "proj_bias": True,
+    "ffn_bias": True,
+    "layerscale": 1e-5,
+    "interpolate_antialias": False,
+    "interpolate_offset": 0.1,
+}
+DINOV2_PREPROCESSING = {"image_size": IMAGE_SIZE, "mean": list(RAD_DINO_MEAN), "std": list(RAD_DINO_STD)}
+# 14 labels x 147 = 2058 prototypes, the nearest multiple of 14 to ProtoSSL MCR's 2048
+SUPPROTO_PROTOTYPES_PER_LABEL = 147
+# ProtoSSL's ECG experiments (configs/target-guided-14ppl.yaml)
+ASSIGNED_PROTOTYPES_PER_LABEL = 14
+ASSIGNMENT_STRATEGIES = ("ilp_effect_size",)
+
+
+def init_distributed() -> torch.device:
+    """
+    torchrun's env, or one srun task per GPU on one node (SLURM_PROCID / SLURM_NTASKS / SLURM_LOCALID, the GPU
+    SLURM_LOCALID among the node's visible GPUs), or a single process. no device_id to init_process_group: with one,
+    torch 2.7 creates the NCCL communicators eagerly and nonblocking, which can deadlock the NCCL watchdog (see
+    slurm/trainer.sh's TORCH_NCCL_USE_COMM_NONBLOCKING)
+    """
+    if "RANK" in os.environ:
+        local = int(os.environ["LOCAL_RANK"])
+        torch.cuda.set_device(local)
+        dist.init_process_group("nccl")
+    elif int(os.environ.get("SLURM_NTASKS", "1")) > 1:
+        if int(os.environ["SLURM_JOB_NUM_NODES"]) != 1:
+            raise RuntimeError("one node only (see slurm/trainer.sh)")
+        local = int(os.environ["SLURM_LOCALID"])
+        torch.cuda.set_device(local)
+        port = 20000 + int(os.environ["SLURM_JOB_ID"]) % 20000
+        dist.init_process_group(
+            "nccl",
+            init_method=f"tcp://127.0.0.1:{port}",
+            rank=int(os.environ["SLURM_PROCID"]),
+            world_size=int(os.environ["SLURM_NTASKS"]),
+        )
+    else:
+        local = 0
+    return torch.device("cuda", local) if torch.cuda.is_available() else torch.device("cpu")
+
+
+class Data:
+    """
+    a stage's images and labels: a label set's (upstream, CheXbert-14 report labels) or one downstream dataset's (its
+    own labels, frontal images as in pretraining)
+    """
+
+    def __init__(self, args: argparse.Namespace):
+        self.paths = dict(args.dataset)
+        self.upstream = args.label_set is not None
+        if self.upstream:
+            if args.label_set_sha256 is None:
+                raise ValueError("--label-set needs --label-set-sha256")
+            label_set = open_label_set(args.label_set, args.label_set_sha256)
+            self.common = {
+                "dataset_paths": self.paths,
+                "image_manifest": label_set.image_manifest,
+                "report_labels_paths": label_set.report_labels_paths,
+            }
+            self.label_names: list[str] | None = list(CHEXBERT_LABELS)
+            self.provenance = {
+                "label_set": label_set.root,
+                "label_set_images_sha256": label_set.images_sha256,
+                "datasets": self.paths,
+            }
+        else:
+            if len(self.paths) != 1:
+                raise ValueError("without --label-set, give exactly one downstream --dataset")
+            ((self.name, self.root),) = self.paths.items()
+            if self.name not in DOWNSTREAM_DATASETS:
+                raise ValueError(f"{self.name} is not a downstream dataset, expected one of {DOWNSTREAM_DATASETS}")
+            self.label_names = None  # the dataset's, set by the first split
+            self.provenance = {"dataset": self.name, "dataset_path": self.root}
+
+    def split(self, split: str, transform) -> ConcatDataset:
+        if self.upstream:
+            data = make_pretrain_dataset(split=split, transform=transform, **self.common)
+        else:
+            dataset = make_dataset(
+                self.name, dataset_path=self.root, split=split, views=PRETRAIN_VIEWS, transform=transform
+            )
+            data = ConcatDataset([dataset])
+        for d in data.datasets:
+            if self.label_names is None:
+                self.label_names = list(d.label_names)
+            if list(d.label_names) != self.label_names:
+                raise ValueError(f"{d.name} {split} has labels {d.label_names}, expected {self.label_names}")
+        return data
+
+    @staticmethod
+    def labels(data: ConcatDataset) -> torch.Tensor:
+        return torch.cat([d.labels for d in data.datasets])
+
+    @staticmethod
+    def image_keys(data: ConcatDataset) -> list[str]:
+        return [f"{d.name}/{image_id}" for d in data.datasets for image_id in d._df["image_id"]]
+
+    @staticmethod
+    def source_ids(data: ConcatDataset) -> torch.Tensor:
+        # patients, distinct across datasets (each dataset numbers its own from 0), for the patient bootstrap
+        ids, offset = [], 0
+        for d in data.datasets:
+            ids.append(d.source_ids + offset)
+            offset += int(d.source_ids.max()) + 1 if len(d.source_ids) else 0
+        return torch.cat(ids)
+
+
+def _is_export(path: str) -> bool:
+    obj = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    return isinstance(obj, dict) and obj.get("format") == EXPORT_FORMAT
+
+
+def _is_projected(meta: dict) -> bool:
+    # exports from before the stage names recorded the projection as "pushed"
+    return bool(meta.get("projected", meta.get("pushed", False)))
+
+
+def _provenance(args: argparse.Namespace, data: Data) -> dict:
+    # this stage's: its weights, data, commit and job
+    return {
+        "pipeline_stage": args.pipeline_stage,
+        "pretrained_weights": os.path.abspath(args.pretrained_weights),
+        "pretrained_weights_sha256": args.pretrained_weights_sha256,
+        **data.provenance,
+        "commit": os.environ.get("PROTOSSL_RAD_COMMIT"),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+    }
+
+
+def _config(args: argparse.Namespace, **kwargs) -> TrainConfig:
+    return TrainConfig(
+        batch_size_per_gpu=args.batch_size_per_gpu,
+        num_workers=args.num_workers,
+        seed=args.seed,
+        autocast_dtype=None if args.float32 else "bfloat16",
+        log_every=args.log_every,
+        max_batches=args.max_batches,
+        **kwargs,
+    )
+
+
+def _log(output_dir: str, record: dict) -> None:
+    print(json.dumps(record), flush=True)
+    with open(os.path.join(output_dir, "metrics.jsonl"), "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def _save(obj, path: str) -> None:
+    torch.save(obj, f"{path}.tmp")
+    os.replace(f"{path}.tmp", path)
+
+
+def _loader(args: argparse.Namespace, dataset, device: torch.device) -> DataLoader:
+    # in dataset order, capped by --max-batches (smoke tests)
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size_per_gpu,
+        num_workers=args.num_workers,
+        pin_memory=device.type == "cuda",
+        shuffle=False,
+    )
+    for i, batch in enumerate(loader):
+        if args.max_batches is not None and i >= args.max_batches:
+            return
+        yield batch
+
+
+def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
+    if _is_export(args.pretrained_weights):
+        raise ValueError(
+            "learn-prototypes-supervised starts from DINOv2 backbone weights (fine-tuning an export: TODO)"
+        )
+    if not data.upstream:
+        raise ValueError("learn-prototypes-supervised on a downstream dataset (supproto-direct / -ft): TODO")
+    train_dataset = data.split("train", train_transform())
+    val_dataset = data.split("val", preprocessing_transform(DINOV2_PREPROCESSING))
+    torch.manual_seed(args.seed)  # the bank init, the same on every rank
+    backbone = VisionTransformer(**DINOV2_VITB14)
+    backbone.load_state_dict(torch.load(args.pretrained_weights, map_location="cpu", weights_only=True), strict=True)
+    model = SupProto(
+        backbone=backbone,
+        n_labels=len(data.label_names),
+        n_prototypes_per_label=args.n_prototypes_per_label or SUPPROTO_PROTOTYPES_PER_LABEL,
+        chunk_size=args.chunk_size,
+    )
+    config = _config(
+        args,
+        warm_epochs=args.warm_epochs,
+        joint_epochs=args.joint_epochs,
+        joint_lr_step_epochs=args.joint_lr_step_epochs,
+        pos_weight=not args.no_pos_weight,
+        subprototype_max_cos=args.subprototype_max_cos,
+        coherence_margin=args.coherence_margin,
+    )
+    train(
+        model,
+        train_dataset=train_dataset,
+        train_labels=Data.labels(train_dataset),
+        label_names=data.label_names,
+        val_dataset=val_dataset if len(val_dataset) else None,
+        config=config,
+        output_dir=args.output_dir,
+        device=device,
+        vit_config=DINOV2_VITB14,
+        preprocessing=DINOV2_PREPROCESSING,
+        meta=_provenance(args, data),
+    )
+
+
+def project_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
+    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    source = info["meta"]
+    if "label_names" not in source or "n_prototypes_per_label" not in source:
+        raise ValueError(f"{args.pretrained_weights} has no label-specific bank (label_names, n_prototypes_per_label)")
+    if _is_projected(source):
+        raise ValueError(f"{args.pretrained_weights} is already projected")
+    transform = preprocessing_transform(info["preprocessing"])
+    train_dataset = data.split("train", transform)
+    if source["label_names"] != data.label_names:
+        raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {data.label_names}")
+    if data.upstream and source.get("label_set_images_sha256") != data.provenance["label_set_images_sha256"]:
+        raise ValueError(f"{args.pretrained_weights} was trained on another label set")
+    model = SupProto(
+        backbone=backbone,
+        n_labels=len(data.label_names),
+        n_prototypes_per_label=source["n_prototypes_per_label"],
+        n_subprototypes=bank.n_subprototypes,
+        radius=bank.radius,
+        chunk_size=args.chunk_size,
+    )
+    model.bank.load_state_dict(bank.state_dict())
+    model.bank.tie_tolerance = bank.tie_tolerance
+    # the validation cross entropy needs binary labels: upstream only (downstream, the linear probe evaluates)
+    val_dataset = data.split("val", transform) if data.upstream else None
+    config = _config(args)
+    pos_weight = source.get("pos_weight")
+    project(
+        model,
+        label_names=data.label_names,
+        train_dataset=train_dataset,
+        val_dataset=val_dataset if val_dataset is not None and len(val_dataset) else None,
+        pos_weight=None if pos_weight is None else torch.tensor(pos_weight),
+        config=config,
+        output_dir=args.output_dir,
+        device=device,
+        vit_config=info["vit"],
+        preprocessing=info["preprocessing"],
+        meta={
+            **{k: v for k, v in source.items() if k != "pushed"},
+            "pipeline_stage": args.pipeline_stage,
+            "projection": {**_provenance(args, data), "config": asdict(config)},
+        },
+        image_keys=Data.image_keys(train_dataset),
+    )
+
+
+def learn_prototype_assignments(args: argparse.Namespace, data: Data, device: torch.device) -> None:
+    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    backbone.to(device).eval()
+    bank.to(device)
+    train_dataset = data.split("train", preprocessing_transform(info["preprocessing"]))
+    n_per_label = args.n_prototypes_per_label or ASSIGNED_PROTOTYPES_PER_LABEL
+    _log(args.output_dir, {"event": "start", "stage": "assign", "train_images": len(train_dataset)})
+    autocast = AUTOCAST_DTYPES.get(_config(args).autocast_dtype) if device.type == "cuda" else None
+    features = compute_embeddings(backbone, bank, _loader(args, train_dataset, device), device, autocast)
+    assignment = assign_prototypes(features["embeddings"].to(device), features["labels"], n_per_label, seed=args.seed)
+    model = assigned_supproto(backbone, bank, assignment.selected_indices_by_class, args.chunk_size)
+    _save(
+        {"label_names": data.label_names, **assignment._asdict()},
+        os.path.join(args.output_dir, "assignment.pt"),
+    )
+    _save(
+        make_export(
+            backbone=backbone.state_dict(),
+            prototypes=model.bank.prototypes,
+            vit=info["vit"],
+            radius=model.bank.radius,
+            tie_tolerance=model.bank.tie_tolerance,
+            preprocessing=info["preprocessing"],
+            meta={
+                **_provenance(args, data),
+                "objective": "assigned",
+                "assignment_strategy": args.assignment_strategy,
+                "seed": args.seed,
+                "label_names": data.label_names,
+                "n_prototypes_per_label": n_per_label,
+                "projected": False,
+                "source_meta": info["meta"],
+            },
+        ),
+        os.path.join(args.output_dir, EXPORT_NAME),
+    )
+    chosen = assignment.association_matrix.gather(0, assignment.selected_indices_by_class.T)  # (K, C)
+    _log(
+        args.output_dir,
+        {
+            "event": "assign",
+            "source_prototypes": bank.n_prototypes,
+            "n_prototypes_per_label": n_per_label,
+            "objective": float(chosen.sum()),
+            "effect_size_mean": dict(zip(data.label_names, chosen.mean(0).tolist())),
+            "effect_size_min": dict(zip(data.label_names, chosen.min(0).values.tolist())),
+            "n_positive": dict(zip(data.label_names, assignment.n_positive.tolist())),
+        },
+    )
+
+
+def compute_embeddings_stage(args: argparse.Namespace, data: Data, device: torch.device) -> None:
+    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    backbone.to(device).eval()
+    bank.to(device)
+    transform = preprocessing_transform(info["preprocessing"])
+    autocast = AUTOCAST_DTYPES.get(_config(args).autocast_dtype) if device.type == "cuda" else None
+    out = {"label_names": None, "meta": {**_provenance(args, data), "source_meta": info["meta"]}}
+    for part in PARTS:
+        dataset = data.split(part, transform)
+        if not len(dataset):
+            continue
+        out[part] = compute_embeddings(backbone, bank, _loader(args, dataset, device), device, autocast)
+        n = len(out[part]["labels"])  # all of them unless --max-batches
+        out[part]["source_ids"] = Data.source_ids(dataset)[:n]
+        out[part]["image_keys"] = Data.image_keys(dataset)[:n]
+        _log(args.output_dir, {"event": "embeddings", "part": part, "images": len(out[part]["labels"])})
+    out["label_names"] = data.label_names
+    _save(out, os.path.join(args.output_dir, "embeddings.pt"))
+
+
+RUN = {
+    "learn-prototypes-supervised": learn_prototypes_supervised,
+    "project-prototypes-supervised": project_prototypes_supervised,
+    "learn-prototype-assignments": learn_prototype_assignments,
+    "compute-embeddings": compute_embeddings_stage,
+}
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    defaults = TrainConfig()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pipeline-stage", required=True, choices=STAGES)
+    parser.add_argument("--output-dir", required=True, help="must not exist or be empty")
+    parser.add_argument(
+        "--pretrained-weights",
+        required=True,
+        help="full path: DINOv2 backbone weights (learn-prototypes-supervised) or a protossl-vit-v1 export",
+    )
+    parser.add_argument("--pretrained-weights-sha256", required=True)
+    parser.add_argument("--label-set", help="full path to the label set directory (upstream data)")
+    parser.add_argument("--label-set-sha256", help="sha256 of the label set's images.csv")
+    parser.add_argument(
+        "--dataset",
+        nargs=2,
+        action="append",
+        metavar=("NAME", "PATH"),
+        required=True,
+        help="a label set's datasets, or one downstream dataset, and their roots",
+    )
+    parser.add_argument(
+        "--n-prototypes-per-label",
+        type=int,
+        help=f"learn-prototypes-supervised (default {SUPPROTO_PROTOTYPES_PER_LABEL}) or "
+        f"learn-prototype-assignments (default {ASSIGNED_PROTOTYPES_PER_LABEL})",
+    )
+    parser.add_argument("--assignment-strategy", choices=ASSIGNMENT_STRATEGIES, default="ilp_effect_size")
+    parser.add_argument("--chunk-size", type=int, default=256, help="prototypes matched at once (memory bound)")
+    parser.add_argument("--batch-size-per-gpu", type=int, default=defaults.batch_size_per_gpu)
+    parser.add_argument("--num-workers", type=int, default=defaults.num_workers, help="per GPU")
+    parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument("--float32", action="store_true", help="no bfloat16 autocast")
+    parser.add_argument("--log-every", type=int, default=defaults.log_every)
+    parser.add_argument("--max-batches", type=int, help="smoke tests: cap the batches of every loop")
+    training = parser.add_argument_group("learn-prototypes-supervised")
+    training.add_argument("--warm-epochs", type=int, default=defaults.warm_epochs)
+    training.add_argument("--joint-epochs", type=int, default=defaults.joint_epochs)
+    training.add_argument("--joint-lr-step-epochs", type=int, default=defaults.joint_lr_step_epochs)
+    training.add_argument(
+        "--subprototype-max-cos",
+        type=lambda v: None if v == "none" else float(v),
+        default=defaults.subprototype_max_cos,
+        help="cap on the cosine between two subprototypes of a prototype (ProtoSSL MCR's), 'none' = vanilla ProtoViT",
+    )
+    training.add_argument(
+        "--coherence-margin",
+        type=float,
+        default=defaults.coherence_margin,
+        help="hinge of the coherence loss (ProtoSSL MCR's), 0 = vanilla ProtoViT",
+    )
+    training.add_argument("--no-pos-weight", action="store_true", help="unweighted cross entropy (vanilla ProtoViT)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    device = init_distributed()
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    if world > 1 and args.pipeline_stage not in DISTRIBUTED_STAGES:
+        raise ValueError(f"{args.pipeline_stage} runs on one process, got {world}")
+    rank = dist.get_rank() if dist.is_initialized() else 0
+    if rank == 0 and os.path.isdir(args.output_dir) and os.listdir(args.output_dir):
+        raise FileExistsError(f"{args.output_dir} is not empty")
+    os.makedirs(args.output_dir, exist_ok=True)
+    if file_sha256(args.pretrained_weights) != args.pretrained_weights_sha256:
+        raise ValueError(f"{args.pretrained_weights} doesn't have sha256 {args.pretrained_weights_sha256}")
+    RUN[args.pipeline_stage](args, Data(args), device)
+    if dist.is_initialized():
+        dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

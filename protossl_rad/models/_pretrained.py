@@ -4,8 +4,8 @@
 #   backbone        ViT state dict with DINOv2's native flat keys (as the released dinov2_vitb14_pretrain.pth)
 #   prototypes      (P, K, D) raw (unnormalized) PrototypeBank.prototypes
 #   vit             VisionTransformer kwargs
-#   prototype_bank  {"n_prototypes": P, "n_subprototypes": K, "radius": r}, plus "tie_tolerance" for a pushed bank
-#                   (PrototypeBank's, so it matches as after the push)
+#   prototype_bank  {"n_prototypes": P, "n_subprototypes": K, "radius": r}, plus "tie_tolerance" for a projected bank
+#                   (PrototypeBank's, so it matches as after the projection)
 #   preprocessing   {"image_size", "mean", "std"} the training normalization, image_size the global crop size
 #   meta            provenance, e.g. source checkpoint and training config
 

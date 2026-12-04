@@ -1,3 +1,5 @@
+# ProtoViT's push, called projection as in ProtoSSL's pipeline (its project-prototypes-supervised stage): each
+# prototype becomes the tokens of its best-matching patches in a training image positive for its label
 import itertools
 from collections.abc import Iterable
 from typing import NamedTuple
@@ -9,12 +11,12 @@ from torch.utils.data import Dataset
 from ..prototypes import GreedyMatch, PrototypeBank
 from ._model import SupProto
 
-# a pushed bank's greedy_match tie tolerance: a pushed prototype's subprototypes have cosine 1 to their source patches
+# a projected bank's greedy_match tie tolerance: a projected prototype's subprototypes have cosine 1 to their source patches
 # up to numerical noise, far below the gaps between genuinely different candidates
 TIE_TOLERANCE = 1e-4
 
 
-class PushCandidates(NamedTuple):
+class ProjectionCandidates(NamedTuple):
     # the best image seen so far per prototype, among images positive for the prototype's label
     activations: torch.Tensor  # (P,) its activation, -inf if none seen
     tokens: torch.Tensor  # (P, K, D) its raw (unnormalized) tokens at the matched patches, by subprototype id
@@ -23,7 +25,7 @@ class PushCandidates(NamedTuple):
 
 
 class WithIndex(Dataset):
-    # adds the item's index to a dict-returning dataset, so push can record which image each prototype came from
+    # adds the item's index to a dict-returning dataset, so projection can record which image each prototype came from
     def __init__(self, dataset: Dataset):
         self.dataset = dataset
 
@@ -34,8 +36,8 @@ class WithIndex(Dataset):
         return {**self.dataset[i], "index": i}
 
 
-def empty_candidates(n_prototypes: int, n_subprototypes: int, dim: int, device: torch.device) -> PushCandidates:
-    return PushCandidates(
+def empty_candidates(n_prototypes: int, n_subprototypes: int, dim: int, device: torch.device) -> ProjectionCandidates:
+    return ProjectionCandidates(
         activations=torch.full((n_prototypes,), float("-inf"), device=device),
         tokens=torch.zeros(n_prototypes, n_subprototypes, dim, device=device),
         indices=torch.full((n_prototypes,), -1, dtype=torch.long, device=device),
@@ -43,10 +45,10 @@ def empty_candidates(n_prototypes: int, n_subprototypes: int, dim: int, device: 
     )
 
 
-def _pick(old: PushCandidates, new: PushCandidates) -> PushCandidates:
+def _pick(old: ProjectionCandidates, new: ProjectionCandidates) -> ProjectionCandidates:
     # strict improvement, so the earlier candidate wins ties (as ProtoViT's push)
     better = new.activations > old.activations
-    return PushCandidates(
+    return ProjectionCandidates(
         activations=torch.where(better, new.activations, old.activations),
         tokens=torch.where(better[:, None, None], new.tokens, old.tokens),
         indices=torch.where(better, new.indices, old.indices),
@@ -56,23 +58,23 @@ def _pick(old: PushCandidates, new: PushCandidates) -> PushCandidates:
 
 @torch.no_grad()
 def update_candidates(
-    candidates: PushCandidates,
+    candidates: ProjectionCandidates,
     tokens: torch.Tensor,
     match: GreedyMatch,
     labels: torch.Tensor,
     indices: torch.Tensor,
     prototype_labels: torch.Tensor,
-) -> PushCandidates:
+) -> ProjectionCandidates:
     """
-    ProtoViT's class-specific push search over one batch: tokens (B, N, D) raw, match = bank(tokens), binary labels
-    (B, L), dataset indices (B,). a prototype only considers images positive for its label
+    ProtoViT's class-specific push (projection) search over one batch: tokens (B, N, D) raw, match = bank(tokens), labels
+    (B, L) in {0, 1, UNKNOWN_LABEL}, dataset indices (B,). a prototype only considers images positive for its label
     """
-    positive = labels[:, prototype_labels].bool()  # (B, P)
+    positive = labels[:, prototype_labels] == 1  # (B, P), unknown labels (UNKNOWN_LABEL) aren't positive
     act = match.activations.float().masked_fill(~positive, float("-inf"))
     best_act, best_row = act.max(dim=0)  # (P,), the first row on ties
     proto = torch.arange(act.shape[1], device=act.device)
     patches = match.patches[best_row, proto]  # (P, K)
-    batch = PushCandidates(
+    batch = ProjectionCandidates(
         activations=best_act,
         tokens=tokens[best_row[:, None], patches].float(),
         indices=torch.where(best_act > float("-inf"), indices.to(act.device)[best_row], -1),
@@ -81,7 +83,7 @@ def update_candidates(
     return _pick(candidates, batch)
 
 
-def merge_candidates(parts: Iterable[PushCandidates]) -> PushCandidates:
+def merge_candidates(parts: Iterable[ProjectionCandidates]) -> ProjectionCandidates:
     # the best candidate per prototype over the parts (e.g. ranks), the first part winning ties
     parts = iter(parts)
     out = next(parts)
@@ -90,7 +92,7 @@ def merge_candidates(parts: Iterable[PushCandidates]) -> PushCandidates:
     return out
 
 
-def all_gather_candidates(candidates: PushCandidates) -> PushCandidates:
+def all_gather_candidates(candidates: ProjectionCandidates) -> ProjectionCandidates:
     # merge every rank's candidates (DDP: each rank searched its own shard), identical on every rank afterwards
     if not (dist.is_available() and dist.is_initialized()):
         return candidates
@@ -100,7 +102,7 @@ def all_gather_candidates(candidates: PushCandidates) -> PushCandidates:
         bufs = [torch.empty_like(t) for _ in range(world)]
         dist.all_gather(bufs, t.contiguous())
         gathered.append(bufs)
-    return merge_candidates(PushCandidates(*fields) for fields in zip(*gathered))
+    return merge_candidates(ProjectionCandidates(*fields) for fields in zip(*gathered))
 
 
 def chain_order(patches: torch.Tensor, width: int, radius: int) -> torch.Tensor:
@@ -119,7 +121,7 @@ def chain_order(patches: torch.Tensor, width: int, radius: int) -> torch.Tensor:
     return perms[chain.int().argmax(dim=-1)]
 
 
-def chain_ordered(candidates: PushCandidates, order: torch.Tensor) -> PushCandidates:
+def chain_ordered(candidates: ProjectionCandidates, order: torch.Tensor) -> ProjectionCandidates:
     # renumber each prototype's subprototypes: new subprototype j is old subprototype order[p, j]
     return candidates._replace(
         tokens=candidates.tokens.gather(1, order[..., None].expand_as(candidates.tokens)),
@@ -128,11 +130,11 @@ def chain_ordered(candidates: PushCandidates, order: torch.Tensor) -> PushCandid
 
 
 @torch.no_grad()
-def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
+def apply_projection(bank: PrototypeBank, candidates: ProjectionCandidates) -> torch.Tensor:
     """
     replace each prototype's subprototypes with the raw tokens they matched in its best image (ProtoViT copies the
     unnormalized features; the bank normalizes on use). prototypes without any positive image keep their latent
-    vectors. returns the (P,) mask of pushed prototypes
+    vectors. returns the (P,) mask of projected prototypes
     """
     found = candidates.indices >= 0
     bank.prototypes[found] = candidates.tokens[found].to(bank.prototypes.dtype)
@@ -140,19 +142,19 @@ def apply_push(bank: PrototypeBank, candidates: PushCandidates) -> torch.Tensor:
 
 
 @torch.no_grad()
-def push_prototypes(
+def project_prototypes(
     model: SupProto,
     batches: Iterable[dict],
     autocast_dtype: torch.dtype | None = None,
     tie_tolerance: float | None = TIE_TOLERANCE,
-) -> tuple[PushCandidates, torch.Tensor]:
+) -> tuple[ProjectionCandidates, torch.Tensor]:
     """
-    push over batches of {"image", "label", "index"} (un-augmented images; under DDP each rank passes its own shard),
+    projection over batches of {"image", "label", "index"} (un-augmented images; under DDP each rank passes its own shard),
     then gathered over ranks and applied to model.bank. returns the candidates (provenance for visualization) and
-    the pushed mask. autocast_dtype: run the backbone under autocast at this dtype; the tokens are matched and
-    copied in float32 either way, so the pushed prototypes are the tokens at full precision.
+    the projected mask. autocast_dtype: run the backbone under autocast at this dtype; the tokens are matched and
+    copied in float32 either way, so the projected prototypes are the tokens at full precision.
     each prototype's subprototypes are renumbered along their patch chain (chain_order; the activation and the bank
-    losses don't depend on the numbering) and the bank then matches with tie_tolerance, so a pushed prototype matches
+    losses don't depend on the numbering) and the bank then matches with tie_tolerance, so a projected prototype matches
     its source patches again (see greedy_match). the matching during the search itself is the bank's own
     """
     device = model.prototype_labels.device
@@ -170,9 +172,9 @@ def push_prototypes(
             candidates, tokens, match, batch["label"].to(device), batch["index"], model.prototype_labels
         )
     if grid is None:
-        raise ValueError("push got no images")
+        raise ValueError("projection got no images")
     candidates = all_gather_candidates(candidates)
     candidates = chain_ordered(candidates, chain_order(candidates.patches, grid[1], bank.radius))
-    pushed = apply_push(bank, candidates)
+    projected = apply_projection(bank, candidates)
     bank.tie_tolerance = tie_tolerance
-    return candidates, pushed
+    return candidates, projected

@@ -11,10 +11,10 @@ from protossl_rad.supproto import (
     multilabel_cross_entropy,
     orthogonality,
     param_groups,
-    push_prototypes,
+    project_prototypes,
     supproto_losses,
 )
-from protossl_rad.supproto._push import (
+from protossl_rad.supproto._project import (
     TIE_TOLERANCE,
     chain_order,
     empty_candidates,
@@ -138,9 +138,7 @@ def test_multilabel_cross_entropy(weighted):
     pos_weight = torch.tensor([2.0, 0.5, 3.0]) if weighted else None
     ref = torch.stack(
         [
-            F.cross_entropy(
-                logits[:, l], labels[:, l], weight=torch.tensor([1.0, pos_weight[l]]) if weighted else None
-            )
+            F.cross_entropy(logits[:, l], labels[:, l], weight=torch.tensor([1.0, pos_weight[l]]) if weighted else None)
             for l in range(N_LABELS)
         ]
     ).mean()
@@ -257,7 +255,7 @@ def test_last_stage_gradients():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# push
+# projection (ProtoViT's push)
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -276,7 +274,7 @@ class ToyImages(torch.utils.data.Dataset):
 
 
 @torch.no_grad()
-def test_push_brute_force():
+def test_projection_brute_force():
     model = make_model()
     data = ToyImages(9)
     before = model.bank.prototypes.clone()
@@ -284,17 +282,17 @@ def test_push_brute_force():
     tokens = model.tokens(data.images)
     match = model.bank(tokens, (4, 4))
     loader = torch.utils.data.DataLoader(WithIndex(data), batch_size=4)
-    candidates, pushed = push_prototypes(model, loader)
+    candidates, projected = project_prototypes(model, loader)
 
     for p in range(N_LABELS * PPL):
         positive = data.labels[:, proto_labels[p]].bool()
         if not positive.any():
-            assert not pushed[p] and candidates.indices[p] == -1
+            assert not projected[p] and candidates.indices[p] == -1
             assert torch.equal(model.bank.prototypes[p], before[p])
             continue
         act = match.activations[:, p].masked_fill(~positive, float("-inf"))
         best = int(act.argmax())
-        assert pushed[p] and candidates.indices[p] == best
+        assert projected[p] and candidates.indices[p] == best
         torch.testing.assert_close(candidates.activations[p], act[best])
         # the matched patches' tokens, subprototypes renumbered along their chain
         assert sorted(candidates.patches[p].tolist()) == sorted(match.patches[best, p].tolist())
@@ -302,16 +300,16 @@ def test_push_brute_force():
         rows, cols = candidates.patches[p] // 4, candidates.patches[p] % 4
         assert (torch.maximum(rows.diff().abs(), cols.diff().abs()) <= 1).all()
 
-    # each pushed prototype now matches its own patches exactly on its source image, subprototype by subprototype
+    # each projected prototype now matches its own patches exactly on its source image, subprototype by subprototype
     assert model.bank.tie_tolerance == TIE_TOLERANCE
     after = model.bank(tokens, (4, 4))
-    rows, protos = candidates.indices[pushed], pushed.nonzero().squeeze(1)
-    torch.testing.assert_close(after.activations[rows, protos], torch.ones(int(pushed.sum())))
-    assert torch.equal(after.patches[rows, protos], candidates.patches[pushed])
+    rows, protos = candidates.indices[projected], projected.nonzero().squeeze(1)
+    torch.testing.assert_close(after.activations[rows, protos], torch.ones(int(projected.sum())))
+    assert torch.equal(after.patches[rows, protos], candidates.patches[projected])
 
 
 @torch.no_grad()
-def test_push_shards_merge_to_single_pass():
+def test_projection_shards_merge_to_single_pass():
     model = make_model()
     data = ToyImages(10, seed=3)
     bank = model.bank
@@ -338,7 +336,7 @@ def test_chain_order():
     patches = torch.tensor([[1, 12, 0, 7], [0, 1, 2, 3], [6, 6, 6, 6]])
     order = chain_order(patches, width=5, radius=1)
     assert order[1].tolist() == [0, 1, 2, 3]  # already a chain: kept
-    assert order[2].tolist() == [0, 1, 2, 3]  # unpushed (all the same patch): kept
+    assert order[2].tolist() == [0, 1, 2, 3]  # unprojected (all the same patch): kept
     chained = patches[0, order[0]]
     assert sorted(order[0].tolist()) == [0, 1, 2, 3]
     rows, cols = chained // 5, chained % 5
@@ -349,12 +347,12 @@ def test_chain_order():
 
 
 @torch.no_grad()
-def test_push_renumbering_keeps_activations_on_other_images():
+def test_projection_renumbering_keeps_activations_on_other_images():
     # the activation is a mean over subprototypes, so renumbering alone changes no image's activation
     model = make_model()
     data = ToyImages(9)
     loader = torch.utils.data.DataLoader(WithIndex(data), batch_size=4)
-    push_prototypes(model, loader, tie_tolerance=None)
+    project_prototypes(model, loader, tie_tolerance=None)
     tokens = model.tokens(data.images)
     before = model.bank(tokens, (4, 4)).activations
     perm = torch.stack([torch.randperm(K) for _ in range(model.bank.n_prototypes)])

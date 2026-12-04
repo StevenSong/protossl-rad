@@ -1,8 +1,9 @@
 """
-SupProto pretraining (the ProtoViT arm of the MCR comparison): ProtoViT's warm and joint stages on binary multi-label
-targets, then one class-restricted push over the training images, exporting the bank before and after the push.
-ProtoViT's slots stage (no slots here) and last-layer stage are not run: downstream trains its own classifier on the
-transferred bank.
+SupProto (the ProtoViT arm of the MCR comparison), as two stages of ProtoSSL's pipeline:
+    learn-prototypes-supervised    train(): ProtoViT's warm and joint stages on binary multi-label targets
+    project-prototypes-supervised  project(): one class-restricted push (projection) over the training images
+each writing its model as a protossl-vit-v1 export. ProtoViT's slots stage (no slots here) and last-layer stage are
+not run: downstream trains its own classifier on the transferred bank.
 """
 
 import json
@@ -22,9 +23,13 @@ from ..tools.linear_probe import auroc
 from ._losses import LossWeights, multilabel_cross_entropy, supproto_losses
 from ._model import SupProto
 from ._optim import param_groups
-from ._push import WithIndex, push_prototypes
+from ._project import WithIndex, project_prototypes
 
 AUTOCAST_DTYPES = {"bfloat16": torch.bfloat16, "float16": torch.float16}
+# every pipeline stage writes its model as this export in its output dir
+EXPORT_NAME = "protossl_export.pth"
+# a projected prototype reproduces its projection match when its activation on the source image is within this of 1
+REPRODUCED = 1e-3
 
 
 @dataclass(frozen=True)
@@ -48,7 +53,7 @@ class TrainConfig:
     pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
     autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
     log_every: int = 50
-    max_batches: int | None = None  # smoke tests: caps the batches of every epoch, validation and the push
+    max_batches: int | None = None  # smoke tests: caps the batches of every epoch, validation and the projection
 
 
 def label_pos_weight(labels: torch.Tensor) -> torch.Tensor:
@@ -179,7 +184,6 @@ def train(
     train_dataset: Dataset,
     train_labels: torch.Tensor,
     label_names: Sequence[str],
-    push_dataset: Dataset,
     val_dataset: Dataset | None,
     config: TrainConfig,
     output_dir: str,
@@ -187,33 +191,26 @@ def train(
     vit_config: dict,
     preprocessing: dict,
     meta: dict,
-    image_keys: Sequence[str] | None = None,
 ) -> dict:
     """
-    train a SupProto model in place, under DDP if torch.distributed is initialized (each rank passes the same datasets
-    and an identically initialized model on its own device). writes to output_dir (on rank 0): metrics.jsonl,
-    protossl_export_prepush.pth and protossl_export_push.pth (protossl-vit-v1, meta records the objective, labels and
-    push), push.pt (push provenance). returns the final validation record.
+    the learn-prototypes-supervised stage: train a SupProto model in place, under DDP if torch.distributed is
+    initialized (each rank passes the same datasets and an identically initialized model on its own device). writes
+    to output_dir (on rank 0): metrics.jsonl and protossl_export.pth (protossl-vit-v1 of the latent, not projected
+    bank; meta records the objective, labels and training). returns the last epoch's record.
 
     :param train_dataset: augmented training images, {"image", "label"} items
     :param train_labels: (N, L) its binary labels, for pos_weight
-    :param label_names: (L,) recorded in the exports and validation metrics
-    :param push_dataset: the same images un-augmented (the export preprocessing), same order and labels
+    :param label_names: (L,) recorded in the export and validation metrics
     :param val_dataset: un-augmented validation images, or None
     :param vit_config: the backbone's VisionTransformer kwargs, for the export
     :param preprocessing: the export's {"image_size", "mean", "std"}
-    :param meta: provenance recorded in both exports (e.g. label set, pretrained weights, commit)
-    :param image_keys: per push_dataset index, an id of the image recorded in push.pt (e.g. "mimic-cxr/<image_id>")
+    :param meta: provenance recorded in the export (e.g. label set, pretrained weights, commit)
     """
     if len(label_names) != model.n_labels or train_labels.shape[1] != model.n_labels:
         raise ValueError(
             f"the model has {model.n_labels} labels, got {len(label_names)} names, labels {tuple(train_labels.shape)}"
         )
     run = _Run(model, config, output_dir, device, label_names)
-    if len(push_dataset) != len(train_dataset):  # type: ignore[arg-type]
-        raise ValueError("push_dataset must hold the training images")
-    if image_keys is not None and len(image_keys) != len(push_dataset):  # type: ignore[arg-type]
-        raise ValueError("image_keys must name every push_dataset image")
     os.makedirs(output_dir, exist_ok=True)
     # model init (the caller's seed) is the same on every rank, augmentation draws differ per rank
     torch.manual_seed(config.seed + run.rank)
@@ -250,6 +247,7 @@ def train(
     )
 
     epoch, iteration = 0, 0
+    record: dict = {}
     start = time.time()
     for stage, n_epochs in (("warm", config.warm_epochs), ("joint", config.joint_epochs)):
         if n_epochs == 0:
@@ -320,38 +318,33 @@ def train(
             run.log(record)
             epoch += 1
 
-    def export_meta(pushed: bool, extra: dict) -> dict:
-        return {
+    _export(
+        run,
+        vit_config,
+        preprocessing,
+        {
             **meta,
+            "pipeline_stage": "learn-prototypes-supervised",
             "objective": "supproto",
             "label_names": run.label_names,
             "n_prototypes_per_label": model.n_prototypes_per_label,
-            "pushed": pushed,
+            "projected": False,
             "train_config": asdict(config),
             "pos_weight": None if pos_weight is None else pos_weight.tolist(),
-            **extra,
-        }
-
-    _export(
-        run,
-        "protossl_export_prepush.pth",
-        vit_config,
-        preprocessing,
-        export_meta(False, {"epochs": epoch, "iterations": iteration}),
+            "epochs": epoch,
+            "iterations": iteration,
+        },
     )
-    record = _push_stage(run, push_dataset, val_dataset, pos_weight, preprocessing, image_keys)
-    extra = {"epochs": epoch, "iterations": iteration, "n_pushed": record["pushed"]}
-    _export(run, "protossl_export_push.pth", vit_config, preprocessing, export_meta(True, extra))
     if dist.is_available() and dist.is_initialized():
         dist.barrier()
     return record
 
 
-def push(
+def project(
     model: SupProto,
     *,  # enforce kwargs
     label_names: Sequence[str],
-    push_dataset: Dataset,
+    train_dataset: Dataset,
     val_dataset: Dataset | None,
     pos_weight: torch.Tensor | None,
     config: TrainConfig,
@@ -363,36 +356,32 @@ def push(
     image_keys: Sequence[str] | None = None,
 ) -> dict:
     """
-    only train()'s push, of an already trained SupProto (e.g. the bank of a pre-push export), under DDP if
-    torch.distributed is initialized. writes to output_dir (on rank 0): metrics.jsonl, push.pt and
-    protossl_export_push.pth, whose meta is `meta` (the pre-push export's, plus the caller's provenance) with
-    "pushed" and "n_pushed". returns the push record. config gives the loader and autocast settings; pos_weight the
-    validation cross entropy's
+    the project-prototypes-supervised stage: ProtoViT's class-restricted push (projection) of a trained or assigned
+    SupProto over the un-augmented training images (the export preprocessing), under DDP if torch.distributed is
+    initialized. writes to output_dir (on rank 0): metrics.jsonl, projection.pt (provenance) and protossl_export.pth,
+    whose meta is `meta` (the caller's: the source export's plus this stage's provenance) with "projected" and
+    "n_projected". returns the projection record, which checks each projected prototype on its own source image
+    (source_activation_min, source_reproduced: the share within REPRODUCED of 1). config gives the loader and autocast
+    settings; pos_weight the validation cross entropy's
     """
     if len(label_names) != model.n_labels:
         raise ValueError(f"the model has {model.n_labels} labels, got {len(label_names)} names")
-    if image_keys is not None and len(image_keys) != len(push_dataset):  # type: ignore[arg-type]
-        raise ValueError("image_keys must name every push_dataset image")
+    if image_keys is not None and len(image_keys) != len(train_dataset):  # type: ignore[arg-type]
+        raise ValueError("image_keys must name every train_dataset image")
     run = _Run(model, config, output_dir, device, label_names)
     os.makedirs(output_dir, exist_ok=True)
     model.to(device)
     pos_weight = None if pos_weight is None else pos_weight.to(device)
-    run.log({"event": "start", "stage": "push", "world_size": run.world, "push_images": len(push_dataset)})  # type: ignore[arg-type]
-    record = _push_stage(run, push_dataset, val_dataset, pos_weight, preprocessing, image_keys)
-    _export(
-        run,
-        "protossl_export_push.pth",
-        vit_config,
-        preprocessing,
-        {**meta, "pushed": True, "n_pushed": record["pushed"]},
-    )
+    run.log({"event": "start", "stage": "project", "world_size": run.world, "train_images": len(train_dataset)})  # type: ignore[arg-type]
+    record = _projection(run, train_dataset, val_dataset, pos_weight, preprocessing, image_keys)
+    _export(run, vit_config, preprocessing, {**meta, "projected": True, "n_projected": record["projected"]})
     if dist.is_available() and dist.is_initialized():
         dist.barrier()
     return record
 
 
-def _export(run: _Run, name: str, vit_config: dict, preprocessing: dict, meta: dict) -> None:
-    # the model as a protossl-vit-v1 export in the output dir (rank 0)
+def _export(run: _Run, vit_config: dict, preprocessing: dict, meta: dict) -> None:
+    # the model as the stage's protossl-vit-v1 export, protossl_export.pth in the output dir (rank 0)
     if not run.is_main:
         return
     model = run.model
@@ -405,54 +394,77 @@ def _export(run: _Run, name: str, vit_config: dict, preprocessing: dict, meta: d
         preprocessing=preprocessing,
         meta=meta,
     )
-    path = os.path.join(run.output_dir, name)
+    path = os.path.join(run.output_dir, EXPORT_NAME)
     torch.save(export, f"{path}.tmp")
     os.replace(f"{path}.tmp", path)
-    run.log({"event": "export", "path": path, "pushed": meta["pushed"]})
+    run.log({"event": "export", "path": path, "projected": meta["projected"]})
 
 
-def _push_stage(
+@torch.no_grad()
+def _source_activations(run: _Run, dataset: Dataset, candidates, projected: torch.Tensor) -> torch.Tensor:
+    # each projected prototype's activation on its own source image (rank 0's bank, identical on every rank)
+    model = run.model
+    protos = projected.nonzero().squeeze(1)
+    sources = candidates.indices[protos]
+    images, slot = sources.unique(return_inverse=True)
+    acts = []
+    for batch in run.loader(Subset(dataset, images.tolist()), shuffle=False):
+        x = batch["image"].to(run.device, non_blocking=True)
+        with _autocast(run.device, run.config.autocast_dtype):
+            tokens = model.tokens(x)
+        acts.append(model.bank(tokens.float(), model.grid_size(x)).activations.float())
+    acts = torch.cat(acts) if acts else torch.empty(0, model.bank.n_prototypes, device=run.device)
+    return acts[slot, protos]
+
+
+def _projection(
     run: _Run,
-    push_dataset: Dataset,
+    train_dataset: Dataset,
     val_dataset: Dataset | None,
     pos_weight: torch.Tensor | None,
     preprocessing: dict,
     image_keys: Sequence[str] | None,
 ) -> dict:
-    # push: every rank searches its shard, push_prototypes merges the candidates, so the banks stay identical. writes
-    # push.pt (rank 0), logs and returns the push record (with the validation after the push)
+    # every rank searches its shard, project_prototypes merges the candidates, so the banks stay identical. writes
+    # projection.pt (rank 0), logs and returns the projection record (with the validation after the projection)
     model, device = run.model, run.device
-    push_start = time.time()
+    projection_start = time.time()
     model.eval()
-    indexed = WithIndex(push_dataset)
+    indexed = WithIndex(train_dataset)
     # DistributedSampler pads with repeated images, which can't change a prototype's best image
-    push_sampler = DistributedSampler(indexed, num_replicas=run.world, rank=run.rank, shuffle=False)
-    push_loader = run.loader(indexed, shuffle=False, sampler=push_sampler)
+    sampler = DistributedSampler(indexed, num_replicas=run.world, rank=run.rank, shuffle=False)
+    loader = run.loader(indexed, shuffle=False, sampler=sampler)
     autocast_dtype = AUTOCAST_DTYPES.get(run.config.autocast_dtype) if device.type == "cuda" else None
-    candidates, pushed = push_prototypes(model, run.capped(push_loader), autocast_dtype=autocast_dtype)
-    n_pushed = int(pushed.sum())
+    candidates, projected = project_prototypes(model, run.capped(loader), autocast_dtype=autocast_dtype)
+    n_projected = int(projected.sum())
+    record = {
+        "event": "project",
+        "projected": n_projected,
+        "n_prototypes": model.bank.n_prototypes,
+        "mean_activation": float(candidates.activations[projected].mean()) if n_projected else math.nan,
+        "tie_tolerance": model.bank.tie_tolerance,
+    }
     if run.is_main:
+        source = _source_activations(run, train_dataset, candidates, projected)
+        record["source_activation_min"] = float(source.min()) if n_projected else math.nan
+        record["source_reproduced"] = float((source >= 1 - REPRODUCED).float().mean()) if n_projected else math.nan
         provenance = {
             "activations": candidates.activations.cpu(),
             "indices": candidates.indices.cpu(),
             "patches": candidates.patches.cpu(),
-            "pushed": pushed.cpu(),
+            "projected": projected.cpu(),
+            "source_activations": torch.full((model.bank.n_prototypes,), math.nan).index_put_(
+                (projected.nonzero().squeeze(1).cpu(),), source.cpu()
+            ),
             "image_keys": None
             if image_keys is None
             else [image_keys[i] if i >= 0 else None for i in candidates.indices.tolist()],
             "grid_size": [preprocessing["image_size"] // model.backbone.patch_size] * 2,
         }
-        path = os.path.join(run.output_dir, "push.pt")
+        path = os.path.join(run.output_dir, "projection.pt")
         torch.save(provenance, f"{path}.tmp")
         os.replace(f"{path}.tmp", path)
-    record = {
-        "event": "push",
-        "pushed": n_pushed,
-        "n_prototypes": model.bank.n_prototypes,
-        "mean_activation": float(candidates.activations[pushed].mean()) if n_pushed else math.nan,
-        "push_s": time.time() - push_start,
-        **run.memory(),
-    }
+    record |= {"projection_s": time.time() - projection_start, **run.memory()}
     record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
     if val_dataset is not None:
         record |= run.validate(val_dataset, pos_weight)

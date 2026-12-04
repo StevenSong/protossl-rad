@@ -78,7 +78,7 @@ def test_load_rejects_other_files(tmp_path):
 
 
 def test_roundtrip_tie_tolerance(tmp_path):
-    # a pushed bank's tie tolerance comes back with the export; other exports have none
+    # a projected bank's tie tolerance comes back with the export; other exports have none
     vit, bank = make_models()
     kwargs = {
         "backbone": vit.state_dict(),
@@ -87,9 +87,9 @@ def test_roundtrip_tie_tolerance(tmp_path):
         "radius": 1,
         "preprocessing": PREPROCESSING,
     }
-    torch.save(make_export(**kwargs, tie_tolerance=1e-4), tmp_path / "pushed.pth")
+    torch.save(make_export(**kwargs, tie_tolerance=1e-4), tmp_path / "projected.pth")
     torch.save(make_export(**kwargs), tmp_path / "plain.pth")
-    _, pushed, info = load_pretrained(str(tmp_path / "pushed.pth"))
-    assert pushed.tie_tolerance == 1e-4 and info["prototype_bank"]["tie_tolerance"] == 1e-4
+    _, projected, info = load_pretrained(str(tmp_path / "projected.pth"))
+    assert projected.tie_tolerance == 1e-4 and info["prototype_bank"]["tie_tolerance"] == 1e-4
     _, plain, info = load_pretrained(str(tmp_path / "plain.pth"))
     assert plain.tie_tolerance is None and "tie_tolerance" not in info["prototype_bank"]

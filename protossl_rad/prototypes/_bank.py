@@ -20,7 +20,7 @@ class PrototypeBank(nn.Module):
     P prototypes of K subprototypes each, compared to patch tokens by cosine similarity and greedily matched to
     adjacent patches (ProtoViT). activations are the MEAN over subprototypes, so they lie in [-1, 1]
     (ProtoViT sums, [-K, K]). no learnable slot pruning.
-    tie_tolerance: greedy_match's, None (ProtoViT's exact argmax) except for a pushed bank (see supproto push)
+    tie_tolerance: greedy_match's, None (ProtoViT's exact argmax) except for a projected bank (see supproto._project)
     """
 
     def __init__(

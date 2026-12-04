@@ -2,6 +2,6 @@
 from ._losses import LossWeights, cluster_separation, multilabel_cross_entropy, orthogonality, supproto_losses
 from ._model import STAGES, SupProto
 from ._optim import PROTOVIT_LRS, param_groups
-from ._push import PushCandidates, WithIndex, push_prototypes
-from ._train import TrainConfig, label_pos_weight, push, train
+from ._project import TIE_TOLERANCE, ProjectionCandidates, WithIndex, project_prototypes
+from ._train import EXPORT_NAME, TrainConfig, label_pos_weight, project, train
 from ._transforms import eval_transform, train_transform

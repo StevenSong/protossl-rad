@@ -69,7 +69,7 @@ class SupProto(nn.Module):
         return images.shape[-2] // patch, images.shape[-1] // patch
 
     def tokens(self, images: torch.Tensor) -> torch.Tensor:
-        # (B, C, H, W) -> (B, N, D) the CLS-subtracted patch tokens the bank matches (unnormalized, as push copies them)
+        # (B, C, H, W) -> (B, N, D) the CLS-subtracted patch tokens the bank matches (unnormalized, as the projection copies them)
         out = self.backbone.forward_features(images)
         return subtract_cls(out["x_norm_clstoken"], out["x_norm_patchtokens"])
 

@@ -10,11 +10,12 @@ from PIL import Image
 from protossl_rad.models import VisionTransformer, load_pretrained
 from protossl_rad.supproto import (
     PROTOVIT_LRS,
+    TIE_TOLERANCE,
     SupProto,
     TrainConfig,
     eval_transform,
     label_pos_weight,
-    push,
+    project,
     train,
     train_transform,
 )
@@ -63,7 +64,6 @@ def run_train(model, data, out, val=None, config=CONFIG):
         train_dataset=data,
         train_labels=data.labels,
         label_names=["a", "b", "c"],
-        push_dataset=data,
         val_dataset=val,
         config=config,
         output_dir=str(out),
@@ -71,8 +71,35 @@ def run_train(model, data, out, val=None, config=CONFIG):
         vit_config=VIT,
         preprocessing=PREPROCESSING,
         meta={"label_set": "toy"},
+    )
+
+
+def run_project(model, data, out, val=None, pos_weight=None, meta=None):
+    return project(
+        model,
+        label_names=["a", "b", "c"],
+        train_dataset=data,
+        val_dataset=val,
+        pos_weight=pos_weight,
+        config=CONFIG,
+        output_dir=str(out),
+        device=torch.device("cpu"),
+        vit_config=VIT,
+        preprocessing=PREPROCESSING,
+        meta={"label_set": "toy"} if meta is None else meta,
         image_keys=[f"toy/{i}" for i in range(len(data))],
     )
+
+
+def reload(path):
+    # the SupProto of an export
+    backbone, bank, info = load_pretrained(str(path))
+    model = SupProto(
+        backbone=backbone, n_labels=N_LABELS, n_prototypes_per_label=info["meta"]["n_prototypes_per_label"]
+    )
+    model.bank.load_state_dict(bank.state_dict())
+    model.bank.tie_tolerance = bank.tie_tolerance
+    return model, info
 
 
 def read_metrics(out):
@@ -121,24 +148,40 @@ def test_train_end_to_end(tmp_path):
     epochs = [m for m in metrics if m["event"] == "epoch"]
     assert [m["epoch"] for m in epochs] == [0, 1, 2]
     assert all(m["val_images"] == 6 and set(m["val_auroc"]) == {"a", "b", "c"} for m in epochs)
-    push = next(m for m in metrics if m["event"] == "push")
-    assert push["pushed"] == N_LABELS * PPL and final == push
+    assert final == epochs[-1]
+    assert not any(m["event"] == "project" for m in metrics) and metrics[-1]["event"] == "export"
 
-    # exports: pre-push = the trained bank before push, post-push = the model's final bank
-    pre_backbone, pre_bank, pre_info = load_pretrained(str(tmp_path / "protossl_export_prepush.pth"))
-    post_backbone, post_bank, post_info = load_pretrained(str(tmp_path / "protossl_export_push.pth"))
-    torch.testing.assert_close(post_bank.prototypes, model.bank.prototypes)
-    assert not torch.equal(pre_bank.prototypes, post_bank.prototypes)
+    # the export: the trained, latent bank
+    latent_backbone, latent_bank, info = load_pretrained(str(tmp_path / "protossl_export.pth"))
+    torch.testing.assert_close(latent_bank.prototypes, model.bank.prototypes)
+    assert latent_bank.tie_tolerance is None
     for k, v in model.backbone.state_dict().items():
-        torch.testing.assert_close(pre_backbone.state_dict()[k], v)
-        torch.testing.assert_close(post_backbone.state_dict()[k], v)
-    assert pre_info["meta"]["pushed"] is False and post_info["meta"]["pushed"] is True
-    assert post_info["meta"]["objective"] == "supproto" and post_info["meta"]["label_names"] == ["a", "b", "c"]
-    assert post_info["meta"]["n_prototypes_per_label"] == PPL and post_info["meta"]["label_set"] == "toy"
-    assert post_info["preprocessing"] == PREPROCESSING
+        torch.testing.assert_close(latent_backbone.state_dict()[k], v)
+    meta = info["meta"]
+    assert meta["pipeline_stage"] == "learn-prototypes-supervised" and meta["projected"] is False
+    assert meta["objective"] == "supproto" and meta["label_names"] == ["a", "b", "c"]
+    assert meta["n_prototypes_per_label"] == PPL and meta["label_set"] == "toy"
+    assert info["preprocessing"] == PREPROCESSING
 
-    # push provenance: each prototype is the tokens of a positive image of its label, at the recorded patches
-    prov = torch.load(tmp_path / "push.pt", weights_only=True)
+
+def test_project_end_to_end(tmp_path):
+    model = make_model()
+    data, val = Toy(10), Toy(6, seed=1)
+    run_train(model, data, tmp_path / "train", val=val)
+    latent = model.bank.prototypes.clone()
+    record = run_project(model, data, tmp_path / "project", val=val, meta={"label_set": "toy", "x": 1})
+    assert record["projected"] == N_LABELS * PPL and record["source_reproduced"] == 1.0
+    assert record["val_images"] == 6
+    assert [m["event"] for m in read_metrics(tmp_path / "project")] == ["start", "project", "export"]
+
+    _, bank, info = load_pretrained(str(tmp_path / "project" / "protossl_export.pth"))
+    torch.testing.assert_close(bank.prototypes, model.bank.prototypes)
+    assert not torch.equal(bank.prototypes, latent)
+    assert bank.tie_tolerance == TIE_TOLERANCE
+    assert info["meta"] == {"label_set": "toy", "x": 1, "projected": True, "n_projected": N_LABELS * PPL}
+
+    # provenance: each prototype is the tokens of a positive image of its label, at the recorded patches
+    prov = torch.load(tmp_path / "project" / "projection.pt", weights_only=True)
     model.eval()
     with torch.no_grad():
         tokens = model.tokens(data.images)
@@ -150,63 +193,42 @@ def test_train_end_to_end(tmp_path):
     assert prov["grid_size"] == [4, 4]
 
 
-def test_push_only_matches_the_trained_push(tmp_path):
-    # pushing a run's pre-push export gives that run's own post-push export and provenance
+def test_project_from_the_export_matches_the_trained_model(tmp_path):
+    # projecting a learn-prototypes-supervised export = projecting the model it was exported from
     model = make_model()
     data, val = Toy(10), Toy(6, seed=1)
     run_train(model, data, tmp_path / "train", val=val)
-    backbone, bank, info = load_pretrained(str(tmp_path / "train" / "protossl_export_prepush.pth"))
-    source = info["meta"]
-    again = SupProto(backbone=backbone, n_labels=N_LABELS, n_prototypes_per_label=source["n_prototypes_per_label"])
-    again.bank.load_state_dict(bank.state_dict())
-    record = push(
-        again,
-        label_names=source["label_names"],
-        push_dataset=data,
-        val_dataset=val,
-        pos_weight=torch.tensor(source["pos_weight"]),
-        config=CONFIG,
-        output_dir=str(tmp_path / "push"),
-        device=torch.device("cpu"),
-        vit_config=info["vit"],
-        preprocessing=info["preprocessing"],
-        meta={**source, "pushed_from": "prepush"},
-        image_keys=[f"toy/{i}" for i in range(len(data))],
-    )
-    _, trained_bank, trained_info = load_pretrained(str(tmp_path / "train" / "protossl_export_push.pth"))
-    _, pushed_bank, pushed_info = load_pretrained(str(tmp_path / "push" / "protossl_export_push.pth"))
-    assert torch.equal(pushed_bank.prototypes, trained_bank.prototypes)
-    assert pushed_bank.tie_tolerance == trained_bank.tie_tolerance is not None
-    assert pushed_info["meta"] == {**trained_info["meta"], "pushed_from": "prepush"}
-    trained_prov = torch.load(tmp_path / "train" / "push.pt", weights_only=True)
-    pushed_prov = torch.load(tmp_path / "push" / "push.pt", weights_only=True)
-    assert trained_prov.keys() == pushed_prov.keys()
-    for k, v in trained_prov.items():
-        assert torch.equal(v, pushed_prov[k]) if isinstance(v, torch.Tensor) else v == pushed_prov[k], k
-    trained_record = next(m for m in read_metrics(tmp_path / "train") if m["event"] == "push")
-    assert record["val_macro_auroc"] == pytest.approx(trained_record["val_macro_auroc"])
-    assert [m["event"] for m in read_metrics(tmp_path / "push")] == ["start", "push", "export"]
+    again, info = reload(tmp_path / "train" / "protossl_export.pth")
+    pos_weight = torch.tensor(info["meta"]["pos_weight"])
+    trained = run_project(model, data, tmp_path / "a", val=val, pos_weight=pos_weight)
+    reloaded = run_project(again, data, tmp_path / "b", val=val, pos_weight=pos_weight)
+    assert torch.equal(model.bank.prototypes, again.bank.prototypes)
+    assert reloaded["val_macro_auroc"] == pytest.approx(trained["val_macro_auroc"])
+    a, b = (torch.load(tmp_path / d / "projection.pt", weights_only=True) for d in "ab")
+    assert a.keys() == b.keys()
+    for k, v in a.items():
+        assert torch.equal(v, b[k]) if isinstance(v, torch.Tensor) else v == b[k], k
 
 
 def test_train_rejects_bad_inputs(tmp_path):
     data = Toy(8)
-    with pytest.raises(ValueError, match="push_dataset"):
-        train(
+    with pytest.raises(ValueError, match="labels"):
+        run_train(SupProto(backbone=VisionTransformer(**VIT), n_labels=2, n_prototypes_per_label=PPL), data, tmp_path)
+    with pytest.raises(ValueError, match="image_keys"):
+        project(
             make_model(),
-            train_dataset=data,
-            train_labels=data.labels,
             label_names=["a", "b", "c"],
-            push_dataset=Toy(4),
+            train_dataset=data,
             val_dataset=None,
+            pos_weight=None,
             config=CONFIG,
             output_dir=str(tmp_path),
             device=torch.device("cpu"),
             vit_config=VIT,
             preprocessing=PREPROCESSING,
             meta={},
+            image_keys=["toy/0"],
         )
-    with pytest.raises(ValueError, match="labels"):
-        run_train(SupProto(backbone=VisionTransformer(**VIT), n_labels=2, n_prototypes_per_label=PPL), data, tmp_path)
 
 
 def _ddp_worker(rank, world, port, out):
@@ -214,14 +236,16 @@ def _ddp_worker(rank, world, port, out):
     dist.init_process_group("gloo", rank=rank, world_size=world)
     try:
         model = make_model()
-        run_train(model, Toy(13), out, val=Toy(5, seed=1))
+        data = Toy(13)
+        run_train(model, data, f"{out}/train", val=Toy(5, seed=1))
+        run_project(model, data, f"{out}/project", val=Toy(5, seed=1))
         state = {"bank": model.bank.prototypes.detach(), "backbone": model.backbone.state_dict()}
         torch.save(state, f"{out}/rank{rank}.pt")
     finally:
         dist.destroy_process_group()
 
 
-def test_train_ddp(tmp_path):
+def test_train_and_project_ddp(tmp_path):
     # 2 CPU ranks: identical models at the end, rank 0 writes the outputs, validation covers every image once
     port = 29500 + os.getpid() % 1000
     mp.spawn(_ddp_worker, args=(2, port, str(tmp_path)), nprocs=2, join=True)
@@ -229,9 +253,11 @@ def test_train_ddp(tmp_path):
     torch.testing.assert_close(a["bank"], b["bank"])
     for k in a["backbone"]:
         torch.testing.assert_close(a["backbone"][k], b["backbone"][k])
-    metrics = read_metrics(tmp_path)
+    metrics = read_metrics(tmp_path / "train")
     # 13 images over 2 ranks with drop_last: 6 per rank, 4 per batch -> 1 iteration per epoch
     assert metrics[0]["world_size"] == 2 and metrics[0]["iters_per_epoch"] == 1
-    assert all(m["val_images"] == 5 for m in metrics if m["event"] in ("epoch", "push"))
-    _, bank, _ = load_pretrained(str(tmp_path / "protossl_export_push.pth"))
+    assert all(m["val_images"] == 5 for m in metrics if m["event"] == "epoch")
+    projection = next(m for m in read_metrics(tmp_path / "project") if m["event"] == "project")
+    assert projection["val_images"] == 5 and projection["projected"] == N_LABELS * PPL
+    _, bank, _ = load_pretrained(str(tmp_path / "project" / "protossl_export.pth"))
     torch.testing.assert_close(bank.prototypes, a["bank"])
