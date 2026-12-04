@@ -35,18 +35,17 @@ import json
 import os
 
 import torch
-import torch.nn.functional as F
 from torch.utils.data import DataLoader, Subset
 from torchvision import transforms
 
 from protossl_rad.datasets.cxr import PRETRAIN_VIEWS, make_dataset
 from protossl_rad.defines import UNKNOWN_LABEL
 from protossl_rad.models import EXPORT_FORMAT, VisionTransformer, load_pretrained
+from protossl_rad.probing import L2_GRID, _interval, _patient_index, auroc, fit_probe, patient_resample
 from protossl_rad.prototypes import PrototypeBank, subtract_cls
 
 FRACTIONS = {"train": 0.7, "val": 0.1, "test": 0.2}
 COMPETITION_LABELS = ["Atelectasis", "Cardiomegaly", "Consolidation", "Edema", "Pleural Effusion"]
-L2_GRID = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1]
 # feature set -> the extracted features it is read from
 FEATURE_SETS = {"cls": "backbone", "cls+mean": "backbone", "prototypes": "prototypes"}
 # parts the probe is fit (train) and tuned (val) on, every other part is scored
@@ -68,68 +67,6 @@ def split_patients(source_ids: torch.Tensor, seed: int, fraction: float = 1.0) -
         parts[name] = torch.isin(source_ids, patients[start:end]).nonzero().squeeze(1)
         start = end
     return parts
-
-
-def auroc(scores: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-    """
-    (N, C) scores and (N, C) labels in {0, 1, UNKNOWN_LABEL} -> (C,) AUROC over the known labels (Mann-Whitney with
-    tied scores sharing their average rank), nan for a label without both classes
-    """
-    out = torch.full((scores.shape[1],), float("nan"), dtype=torch.float64, device=scores.device)
-    for c in range(scores.shape[1]):
-        known = labels[:, c] != UNKNOWN_LABEL
-        s, y = scores[known, c].double(), labels[known, c] == 1
-        n_pos, n_neg = int(y.sum()), int((~y).sum())
-        if n_pos == 0 or n_neg == 0:
-            continue
-        values, inverse, counts = torch.unique(s, return_inverse=True, return_counts=True)
-        ends = counts.cumsum(0).double()
-        ranks = (ends - (counts.double() - 1) / 2)[inverse]  # 1-based average ranks
-        out[c] = (ranks[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
-    return out
-
-
-def _masked_bce(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-    # mean over labels of the mean BCE over each label's known entries, so rare labels aren't drowned out
-    known = (labels != UNKNOWN_LABEL).float()
-    bce = F.binary_cross_entropy_with_logits(logits, labels.clamp(min=0).float(), weight=known, reduction="none")
-    return (bce.sum(0) / known.sum(0).clamp(min=1)).mean()
-
-
-def fit_probe(x: torch.Tensor, labels: torch.Tensor, l2: float, max_iter: int = 500) -> tuple[torch.Tensor, ...]:
-    """
-    (N, D) standardized features, (N, C) labels -> weight (D, C), bias (C,) of the L2-regularized logistic
-    regression (convex, so full-batch L-BFGS from zero converges to the same optimum every time)
-    """
-    w = torch.zeros(x.shape[1], labels.shape[1], device=x.device, requires_grad=True)
-    b = torch.zeros(labels.shape[1], device=x.device, requires_grad=True)
-    opt = torch.optim.LBFGS(
-        [w, b], lr=1, max_iter=max_iter, history_size=20, tolerance_grad=1e-6, line_search_fn="strong_wolfe"
-    )
-
-    def closure():
-        opt.zero_grad()
-        loss = _masked_bce(x @ w + b, labels) + l2 / 2 * w.pow(2).sum()
-        loss.backward()
-        return loss
-
-    opt.step(closure)
-    return w.detach(), b.detach()
-
-
-def _patient_index(source_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    # CSR layout of images by patient: (image order sorted by patient, start, count) per patient
-    order = source_ids.argsort(stable=True)
-    _, counts = torch.unique_consecutive(source_ids[order], return_counts=True)
-    starts = counts.cumsum(0) - counts
-    return order, starts, counts
-
-
-def patient_resample(order, starts, counts, pick: torch.Tensor) -> torch.Tensor:
-    # image indices of the picked patients (with repeats), from the `_patient_index` layout
-    n = counts[pick]
-    offsets = torch.arange(int(n.sum()), device=pick.device) - (n.cumsum(0) - n).repeat_interleave(n)
-    return order[starts[pick].repeat_interleave(n) + offsets]
 
 
 def bootstrap_auroc(
@@ -159,11 +96,6 @@ def bootstrap_auroc(
             out[name][i, 0] = a.nanmean()
             out[name][i, 1] = a[competition].nanmean() if competition else float("nan")
     return out
-
-
-def _interval(x: torch.Tensor) -> list[float]:
-    q = torch.quantile(x[~x.isnan()], torch.tensor([0.025, 0.975], dtype=x.dtype))
-    return [float(q[0]), float(q[1])]
 
 
 def probe(

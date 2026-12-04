@@ -22,6 +22,8 @@ DATASETS: dict[str, Type[BaseCXRDataset]] = {
 }
 # used for self-supervised pretraining, downstream datasets must never be added here
 PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient"]
+# downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
+DOWNSTREAM_DATASETS: list[str] = []
 # pretraining defaults: frontal views only, and drop images smaller than a 518px global crop (only ReXGradient has
 # such images, MIMIC-CXR and CheXpert+ are all >= 695px)
 PRETRAIN_VIEWS: tuple[VIEW_T, ...] = ("frontal",)

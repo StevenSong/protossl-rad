@@ -42,6 +42,29 @@ The job publishes the following to `/shared/gpudata/songs1/protossl-rad-shared/t
 - `metrics.jsonl`: loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR + ReXGradient val)
   after every epoch and after the push.
 
+## Downstream transfer
+
+`protossl_rad.downstream` transfers a pretrained bank (a ProtoSSL MCR export, or SupProto MCR's pushed export) to
+a downstream dataset never used in pretraining, following the ECG ProtoSSL pipeline without fine-tuning (pila /
+rila there; both run the same steps here):
+
+1. activations of every prototype on the downstream training images;
+2. per (prototype, label), a robust effect size of the activations on positive vs negative images (trimmed means,
+   winsorized stds, negatives resampled to the positives' count, 10 repeats). Then the assignment of 14 prototypes per
+   label, each prototype to at most one label, that maximizes the summed effect size;
+3. a class-restricted push of the assigned prototypes onto the training images;
+4. a logistic regression probe on the pushed prototypes' activations (L2 picked by val macro AUROC), scored on test:
+   AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
+
+        slurm/submit.sh --gres=gpu:1 -- slurm/downstream_frozen.sh \
+            --pretrained <protossl-vit-v1 export> --pretrained-sha256 <its sha256> \
+            --dataset <downstream dataset> <its root>
+
+The job publishes `report.json`, `assigned_bank.pt` (source prototype ids per label, the assigned prototypes before
+and after the push, push provenance), `probs.pt` and `features.pt` to
+`/shared/gpudata/songs1/protossl-rad-shared/downstream/<job-id>/`. Downstream datasets go in
+`protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (none yet).
+
 ## Environment
 
 uv, pinned in `pyproject.toml` / `uv.lock` (`envs/install-uv.sh` installs the pinned uv):

@@ -13,6 +13,8 @@ dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm"]
 
 [project.optional-dependencies]
 dicom = ["pydicom", "pylibjpeg", "pylibjpeg-openjpeg"]
+# downstream prototype assignment (scipy.optimize.linear_sum_assignment)
+downstream = ["scipy"]
 
 [dependency-groups]
 test = ["pytest"]  # jobs install it too
