@@ -339,7 +339,11 @@ dicom = [
 ]
 
 [package.dev-dependencies]
+debug = [
+    { name = "py-spy" },
+]
 dev = [
+    { name = "py-spy" },
     { name = "pytest" },
 ]
 test = [
@@ -361,8 +365,21 @@ requires-dist = [
 provides-extras = ["dicom"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+debug = [{ name = "py-spy" }]
+dev = [
+    { name = "py-spy" },
+    { name = "pytest" },
+]
 test = [{ name = "pytest" }]
+
+[[package]]
+name = "py-spy"
+version = "0.4.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/6e/55358d97f53c187301e25e3c5f95fca6c161b3677209f3653ce6c08df05e/py_spy-0.4.4.tar.gz", hash = "sha256:f8999a122ca2e17875e76114216b3821429f22e0a5d76c10a0a3ff966dca5f3b", size = 423645, upload-time = "2026-11-19T19:09:26.831Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/67/48/7e1e82c5e8f8d8c26c1c0be4e4ea47e546ea473ac56c7b69cf61b0495bd8/py_spy-0.4.4-py2.py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:286a9ab113d255ffc10bf7e7fe2ae78c82d0dedb95259888e72935cdbd8f41d2", size = 2985738, upload-time = "2026-11-19T19:09:18.927Z" },
+]
 
 [[package]]
 name = "pydicom"
