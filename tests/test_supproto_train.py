@@ -14,6 +14,7 @@ from protossl_rad.supproto import (
     TrainConfig,
     eval_transform,
     label_pos_weight,
+    push,
     train,
     train_transform,
 )
@@ -147,6 +148,44 @@ def test_train_end_to_end(tmp_path):
         assert data.labels[i, p // PPL] == 1
         torch.testing.assert_close(model.bank.prototypes[p], tokens[i, prov["patches"][p]])
     assert prov["grid_size"] == [4, 4]
+
+
+def test_push_only_matches_the_trained_push(tmp_path):
+    # pushing a run's pre-push export gives that run's own post-push export and provenance
+    model = make_model()
+    data, val = Toy(10), Toy(6, seed=1)
+    run_train(model, data, tmp_path / "train", val=val)
+    backbone, bank, info = load_pretrained(str(tmp_path / "train" / "protossl_export_prepush.pth"))
+    source = info["meta"]
+    again = SupProto(backbone=backbone, n_labels=N_LABELS, n_prototypes_per_label=source["n_prototypes_per_label"])
+    again.bank.load_state_dict(bank.state_dict())
+    record = push(
+        again,
+        label_names=source["label_names"],
+        push_dataset=data,
+        val_dataset=val,
+        pos_weight=torch.tensor(source["pos_weight"]),
+        config=CONFIG,
+        output_dir=str(tmp_path / "push"),
+        device=torch.device("cpu"),
+        vit_config=info["vit"],
+        preprocessing=info["preprocessing"],
+        meta={**source, "pushed_from": "prepush"},
+        image_keys=[f"toy/{i}" for i in range(len(data))],
+    )
+    _, trained_bank, trained_info = load_pretrained(str(tmp_path / "train" / "protossl_export_push.pth"))
+    _, pushed_bank, pushed_info = load_pretrained(str(tmp_path / "push" / "protossl_export_push.pth"))
+    assert torch.equal(pushed_bank.prototypes, trained_bank.prototypes)
+    assert pushed_bank.tie_tolerance == trained_bank.tie_tolerance is not None
+    assert pushed_info["meta"] == {**trained_info["meta"], "pushed_from": "prepush"}
+    trained_prov = torch.load(tmp_path / "train" / "push.pt", weights_only=True)
+    pushed_prov = torch.load(tmp_path / "push" / "push.pt", weights_only=True)
+    assert trained_prov.keys() == pushed_prov.keys()
+    for k, v in trained_prov.items():
+        assert torch.equal(v, pushed_prov[k]) if isinstance(v, torch.Tensor) else v == pushed_prov[k], k
+    trained_record = next(m for m in read_metrics(tmp_path / "train") if m["event"] == "push")
+    assert record["val_macro_auroc"] == pytest.approx(trained_record["val_macro_auroc"])
+    assert [m["event"] for m in read_metrics(tmp_path / "push")] == ["start", "push", "export"]
 
 
 def test_train_rejects_bad_inputs(tmp_path):

@@ -320,42 +320,115 @@ def train(
             run.log(record)
             epoch += 1
 
-    def export(name: str, pushed: bool, extra: dict) -> None:
-        if not run.is_main:
-            return
-        export = make_export(
-            backbone=model.backbone.state_dict(),
-            prototypes=model.bank.prototypes,
-            vit=vit_config,
-            radius=model.bank.radius,
-            tie_tolerance=model.bank.tie_tolerance,
-            preprocessing=preprocessing,
-            meta={
-                **meta,
-                "objective": "supproto",
-                "label_names": run.label_names,
-                "n_prototypes_per_label": model.n_prototypes_per_label,
-                "pushed": pushed,
-                "train_config": asdict(config),
-                "pos_weight": None if pos_weight is None else pos_weight.tolist(),
-                **extra,
-            },
-        )
-        path = os.path.join(output_dir, name)
-        torch.save(export, f"{path}.tmp")
-        os.replace(f"{path}.tmp", path)
-        run.log({"event": "export", "path": path, "pushed": pushed})
+    def export_meta(pushed: bool, extra: dict) -> dict:
+        return {
+            **meta,
+            "objective": "supproto",
+            "label_names": run.label_names,
+            "n_prototypes_per_label": model.n_prototypes_per_label,
+            "pushed": pushed,
+            "train_config": asdict(config),
+            "pos_weight": None if pos_weight is None else pos_weight.tolist(),
+            **extra,
+        }
 
-    export("protossl_export_prepush.pth", pushed=False, extra={"epochs": epoch, "iterations": iteration})
+    _export(
+        run,
+        "protossl_export_prepush.pth",
+        vit_config,
+        preprocessing,
+        export_meta(False, {"epochs": epoch, "iterations": iteration}),
+    )
+    record = _push_stage(run, push_dataset, val_dataset, pos_weight, preprocessing, image_keys)
+    extra = {"epochs": epoch, "iterations": iteration, "n_pushed": record["pushed"]}
+    _export(run, "protossl_export_push.pth", vit_config, preprocessing, export_meta(True, extra))
+    if dist.is_available() and dist.is_initialized():
+        dist.barrier()
+    return record
 
-    # push: every rank searches its shard, push_prototypes merges the candidates, so the banks stay identical
+
+def push(
+    model: SupProto,
+    *,  # enforce kwargs
+    label_names: Sequence[str],
+    push_dataset: Dataset,
+    val_dataset: Dataset | None,
+    pos_weight: torch.Tensor | None,
+    config: TrainConfig,
+    output_dir: str,
+    device: torch.device,
+    vit_config: dict,
+    preprocessing: dict,
+    meta: dict,
+    image_keys: Sequence[str] | None = None,
+) -> dict:
+    """
+    only train()'s push, of an already trained SupProto (e.g. the bank of a pre-push export), under DDP if
+    torch.distributed is initialized. writes to output_dir (on rank 0): metrics.jsonl, push.pt and
+    protossl_export_push.pth, whose meta is `meta` (the pre-push export's, plus the caller's provenance) with
+    "pushed" and "n_pushed". returns the push record. config gives the loader and autocast settings; pos_weight the
+    validation cross entropy's
+    """
+    if len(label_names) != model.n_labels:
+        raise ValueError(f"the model has {model.n_labels} labels, got {len(label_names)} names")
+    if image_keys is not None and len(image_keys) != len(push_dataset):  # type: ignore[arg-type]
+        raise ValueError("image_keys must name every push_dataset image")
+    run = _Run(model, config, output_dir, device, label_names)
+    os.makedirs(output_dir, exist_ok=True)
+    model.to(device)
+    pos_weight = None if pos_weight is None else pos_weight.to(device)
+    run.log({"event": "start", "stage": "push", "world_size": run.world, "push_images": len(push_dataset)})  # type: ignore[arg-type]
+    record = _push_stage(run, push_dataset, val_dataset, pos_weight, preprocessing, image_keys)
+    _export(
+        run,
+        "protossl_export_push.pth",
+        vit_config,
+        preprocessing,
+        {**meta, "pushed": True, "n_pushed": record["pushed"]},
+    )
+    if dist.is_available() and dist.is_initialized():
+        dist.barrier()
+    return record
+
+
+def _export(run: _Run, name: str, vit_config: dict, preprocessing: dict, meta: dict) -> None:
+    # the model as a protossl-vit-v1 export in the output dir (rank 0)
+    if not run.is_main:
+        return
+    model = run.model
+    export = make_export(
+        backbone=model.backbone.state_dict(),
+        prototypes=model.bank.prototypes,
+        vit=vit_config,
+        radius=model.bank.radius,
+        tie_tolerance=model.bank.tie_tolerance,
+        preprocessing=preprocessing,
+        meta=meta,
+    )
+    path = os.path.join(run.output_dir, name)
+    torch.save(export, f"{path}.tmp")
+    os.replace(f"{path}.tmp", path)
+    run.log({"event": "export", "path": path, "pushed": meta["pushed"]})
+
+
+def _push_stage(
+    run: _Run,
+    push_dataset: Dataset,
+    val_dataset: Dataset | None,
+    pos_weight: torch.Tensor | None,
+    preprocessing: dict,
+    image_keys: Sequence[str] | None,
+) -> dict:
+    # push: every rank searches its shard, push_prototypes merges the candidates, so the banks stay identical. writes
+    # push.pt (rank 0), logs and returns the push record (with the validation after the push)
+    model, device = run.model, run.device
     push_start = time.time()
     model.eval()
     indexed = WithIndex(push_dataset)
     # DistributedSampler pads with repeated images, which can't change a prototype's best image
     push_sampler = DistributedSampler(indexed, num_replicas=run.world, rank=run.rank, shuffle=False)
     push_loader = run.loader(indexed, shuffle=False, sampler=push_sampler)
-    autocast_dtype = AUTOCAST_DTYPES.get(config.autocast_dtype) if device.type == "cuda" else None
+    autocast_dtype = AUTOCAST_DTYPES.get(run.config.autocast_dtype) if device.type == "cuda" else None
     candidates, pushed = push_prototypes(model, run.capped(push_loader), autocast_dtype=autocast_dtype)
     n_pushed = int(pushed.sum())
     if run.is_main:
@@ -369,7 +442,7 @@ def train(
             else [image_keys[i] if i >= 0 else None for i in candidates.indices.tolist()],
             "grid_size": [preprocessing["image_size"] // model.backbone.patch_size] * 2,
         }
-        path = os.path.join(output_dir, "push.pt")
+        path = os.path.join(run.output_dir, "push.pt")
         torch.save(provenance, f"{path}.tmp")
         os.replace(f"{path}.tmp", path)
     record = {
@@ -384,8 +457,4 @@ def train(
     if val_dataset is not None:
         record |= run.validate(val_dataset, pos_weight)
     run.log(record)
-    extra = {"epochs": epoch, "iterations": iteration, "n_pushed": n_pushed}
-    export("protossl_export_push.pth", pushed=True, extra=extra)
-    if dist.is_available() and dist.is_initialized():
-        dist.barrier()
     return record

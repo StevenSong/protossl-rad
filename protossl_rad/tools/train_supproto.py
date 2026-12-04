@@ -7,10 +7,15 @@
         --pretrained <dinov2_vitb14_pretrain.pth> --pretrained-sha256 <its sha256>
 
 Under srun (SLURM_NTASKS > 1, one node) or torchrun the processes train with DDP, one GPU each.
+
+--push-from <pre-push export> --push-from-sha256 <its sha256> instead of --pretrained only pushes that export's bank
+(from a train_supproto run on the same label set) over the training images with the current push, writing push.pt and
+protossl_export_push.pth (the export's meta plus the push's provenance).
 """
 
 import argparse
 import os
+from dataclasses import asdict
 
 import torch
 import torch.distributed as dist
@@ -18,9 +23,9 @@ import torch.distributed as dist
 from protossl_rad.datasets.cxr import CHEXBERT_LABELS, make_pretrain_dataset, open_label_set
 from protossl_rad.datasets.cxr._label_set import file_sha256
 from protossl_rad.defines import RAD_DINO_MEAN, RAD_DINO_STD
-from protossl_rad.models import VisionTransformer
+from protossl_rad.models import VisionTransformer, load_pretrained
 from protossl_rad.supproto import SupProto
-from protossl_rad.supproto._train import TrainConfig, train
+from protossl_rad.supproto._train import TrainConfig, push, train
 from protossl_rad.supproto._transforms import IMAGE_SIZE, eval_transform, train_transform
 
 # the released dinov2_vitb14_pretrain.pth, with the ViT kwargs ProtoSSL MCR's export records (dinov2-protossl
@@ -86,8 +91,11 @@ def parse_args() -> argparse.Namespace:
         metavar=("NAME", "PATH"),
         help="pretraining dataset name and full path to its root, one per dataset of the label set",
     )
-    parser.add_argument("--pretrained", required=True, help="full path to dinov2_vitb14_pretrain.pth")
-    parser.add_argument("--pretrained-sha256", required=True)
+    start = parser.add_mutually_exclusive_group(required=True)
+    start.add_argument("--pretrained", help="full path to dinov2_vitb14_pretrain.pth: train, then push")
+    start.add_argument("--push-from", help="full path to a train_supproto pre-push export: only push it")
+    parser.add_argument("--pretrained-sha256", help="with --pretrained")
+    parser.add_argument("--push-from-sha256", help="with --push-from")
     parser.add_argument("--n-prototypes-per-label", type=int, default=N_PROTOTYPES_PER_LABEL)
     parser.add_argument("--chunk-size", type=int, default=256, help="prototypes matched at once (memory bound)")
     parser.add_argument("--warm-epochs", type=int, default=defaults.warm_epochs)
@@ -112,7 +120,62 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--float32", action="store_true", help="no bfloat16 autocast")
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
     parser.add_argument("--max-batches", type=int, help="smoke tests: cap the batches of every loop")
-    return parser.parse_args()
+    args = parser.parse_args()
+    weights, sha = ("pretrained", "pretrained_sha256") if args.pretrained else ("push_from", "push_from_sha256")
+    if getattr(args, sha) is None:
+        parser.error(f"--{weights.replace('_', '-')} needs --{sha.replace('_', '-')}")
+    return args
+
+
+def push_from(args, label_set, datasets: dict, device: torch.device) -> None:
+    """
+    the --push-from run: rebuild the SupProto of a pre-push export (checked to come from train_supproto on this label
+    set) and push it over the training images
+    """
+    backbone, bank, info = load_pretrained(args.push_from, chunk_size=args.chunk_size)
+    source = info["meta"]
+    if source.get("objective") != "supproto" or source.get("pushed") is not False:
+        raise ValueError(f"{args.push_from} is not a SupProto pre-push export")
+    if source.get("label_set_images_sha256") != label_set.images_sha256:
+        raise ValueError(f"{args.push_from} was trained on another label set ({source.get('label_set_images_sha256')})")
+    if source["label_names"] != CHEXBERT_LABELS:
+        raise ValueError(f"{args.push_from} has labels {source['label_names']}")
+    model = SupProto(
+        backbone=backbone,
+        n_labels=len(CHEXBERT_LABELS),
+        n_prototypes_per_label=source["n_prototypes_per_label"],
+        n_subprototypes=bank.n_subprototypes,
+        radius=bank.radius,
+        chunk_size=args.chunk_size,
+    )
+    model.bank.load_state_dict(bank.state_dict())
+    config = TrainConfig(
+        batch_size_per_gpu=args.batch_size_per_gpu,
+        num_workers=args.num_workers,
+        autocast_dtype=None if args.float32 else "bfloat16",
+        max_batches=args.max_batches,
+    )
+    push(
+        model,
+        label_names=CHEXBERT_LABELS,
+        push_dataset=datasets["push"],
+        val_dataset=datasets["val"],
+        pos_weight=None if source["pos_weight"] is None else torch.tensor(source["pos_weight"]),
+        config=config,
+        output_dir=args.output_dir,
+        device=device,
+        vit_config=info["vit"],
+        preprocessing=info["preprocessing"],
+        meta={
+            **source,
+            "pushed_from": os.path.abspath(args.push_from),
+            "pushed_from_sha256": args.push_from_sha256,
+            "push_commit": os.environ.get("PROTOSSL_RAD_COMMIT"),
+            "push_slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+            "push_config": asdict(config),
+        },
+        image_keys=datasets["image_keys"],
+    )
 
 
 def main() -> None:
@@ -124,8 +187,11 @@ def main() -> None:
 
     label_set = open_label_set(args.label_set, args.label_set_sha256)
     dataset_paths = dict(args.dataset)
-    if file_sha256(args.pretrained) != args.pretrained_sha256:
-        raise ValueError(f"{args.pretrained} doesn't have sha256 {args.pretrained_sha256}")
+    weights, sha = (
+        (args.pretrained, args.pretrained_sha256) if args.pretrained else (args.push_from, args.push_from_sha256)
+    )
+    if file_sha256(weights) != sha:
+        raise ValueError(f"{weights} doesn't have sha256 {sha}")
 
     common = {
         "dataset_paths": dataset_paths,
@@ -140,6 +206,12 @@ def main() -> None:
         assert all(d.label_names == CHEXBERT_LABELS for d in part.datasets)
     train_labels = torch.cat([d.labels for d in train_dataset.datasets])
     image_keys = [f"{d.name}/{image_id}" for d in push_dataset.datasets for image_id in d._df["image_id"]]
+    if args.push_from:
+        datasets = {"push": push_dataset, "val": val_dataset if len(val_dataset) else None, "image_keys": image_keys}
+        push_from(args, label_set, datasets, device)
+        if dist.is_initialized():
+            dist.destroy_process_group()
+        return
 
     torch.manual_seed(args.seed)  # the bank init, the same on every rank
     backbone = VisionTransformer(**DINOV2_VITB14)
