@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from .defines import UNKNOWN_LABEL
 
-# the probe's L2 weights, picked by validation macro AUROC
+# tools/linear_probe's L2 weights, picked by validation macro AUROC
 L2_GRID = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1]
 
 
@@ -61,10 +61,13 @@ def _masked_bce(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     return (bce.sum(0) / known.sum(0).clamp(min=1)).mean()
 
 
-def fit_probe(x: torch.Tensor, labels: torch.Tensor, l2: float, max_iter: int = 500) -> tuple[torch.Tensor, ...]:
+def fit_probe(
+    x: torch.Tensor, labels: torch.Tensor, l2: float | torch.Tensor, max_iter: int = 500
+) -> tuple[torch.Tensor, ...]:
     """
-    (N, D) standardized features, (N, C) labels -> weight (D, C), bias (C,) of the L2-regularized logistic
-    regression (convex, so full-batch L-BFGS from zero converges to the same optimum every time)
+    (N, D) standardized features, (N, C) labels, L2 weight (scalar or (C,) per label) -> weight (D, C), bias (C,) of
+    the L2-regularized logistic regression (convex, so full-batch L-BFGS from zero converges to the same optimum every
+    time)
     """
     w = torch.zeros(x.shape[1], labels.shape[1], device=x.device, requires_grad=True)
     b = torch.zeros(labels.shape[1], device=x.device, requires_grad=True)
@@ -74,7 +77,7 @@ def fit_probe(x: torch.Tensor, labels: torch.Tensor, l2: float, max_iter: int = 
 
     def closure():
         opt.zero_grad()
-        loss = _masked_bce(x @ w + b, labels) + l2 / 2 * w.pow(2).sum()
+        loss = _masked_bce(x @ w + b, labels) + (l2 / 2 * w.pow(2)).sum()
         loss.backward()
         return loss
 

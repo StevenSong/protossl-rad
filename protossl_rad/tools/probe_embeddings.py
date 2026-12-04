@@ -1,7 +1,7 @@
 """The linear probe on a compute-embeddings stage's embeddings.pt (as ProtoSSL's scripts/_linear_probe.py +
-_eval_probs_bootstrapped.py): one logistic regression per label on the standardized train embeddings, the L2 weight
-picked by val macro AUROC (ProtoSSL: a fixed C), scored on test with AUROC / AUPRC per label and macro and 95%
-patient-bootstrap intervals (ProtoSSL: a per-label image bootstrap).
+_eval_probs_bootstrapped.py): one logistic regression per label on the standardized train embeddings with ProtoSSL's
+fixed C (sklearn's convention), scored on test with AUROC / AUPRC per label and macro and 95% patient-bootstrap
+intervals (ProtoSSL: a per-label image bootstrap).
 
     python -m protossl_rad.tools.probe_embeddings --prototype-embeddings <embeddings.pt> --output-path <empty dir>
 
@@ -14,8 +14,7 @@ import os
 
 import torch
 
-from protossl_rad.downstream import probe
-from protossl_rad.probing import L2_GRID
+from protossl_rad.downstream import PROBE_C, probe
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -24,7 +23,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-path", required=True, help="directory, must not exist or be empty")
     parser.add_argument("--random-seed", type=int, default=0, help="the bootstrap's")
     parser.add_argument("--n-boot", type=int, default=1000)
-    parser.add_argument("--l2", type=float, nargs="+", default=list(L2_GRID), help="L2 weights to pick from on val")
+    parser.add_argument("--C", type=float, default=PROBE_C, help="inverse L2 strength, as sklearn's LogisticRegression")
     parser.add_argument("--device", default="cpu", help="where the probes are fit")
     return parser.parse_args(argv)
 
@@ -35,15 +34,15 @@ def main(argv: list[str] | None = None) -> None:
         raise FileExistsError(f"{args.output_path} is not empty")
     data = torch.load(args.prototype_embeddings, map_location="cpu", weights_only=True)
     parts = [p for p in ("train", "val", "test") if p in data]
-    missing = {"train", "val", "test"} - set(parts)
-    if missing - ({"val"} if len(args.l2) == 1 else set()):
+    missing = {"train", "test"} - set(parts)
+    if missing:
         raise ValueError(f"{args.prototype_embeddings} has no {sorted(missing)} part")
     report, probs = probe(
         {p: data[p]["embeddings"] for p in parts},
         {p: data[p]["labels"] for p in parts},
         {p: data[p]["source_ids"] for p in parts},
         data["label_names"],
-        l2_grid=args.l2,
+        c=args.C,
         n_boot=args.n_boot,
         seed=args.random_seed,
         device=args.device,

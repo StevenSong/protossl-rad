@@ -10,4 +10,4 @@ from ._assign import (
     trimmed_mean_and_robust_std,
 )
 from ._embed import compute_embeddings, preprocessing_transform
-from ._probe import probe
+from ._probe import PROBE_C, probe

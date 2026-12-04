@@ -82,7 +82,7 @@ no fine-tuning:
 2. project-prototypes-supervised: a class-restricted projection of the assigned prototypes onto the training images
    (see the note below).
 3. compute-embeddings: the projected prototypes' activations on train / val / test.
-4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (L2 picked by val macro AUROC), scored
+4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (ProtoSSL's fixed C = 5e-4), scored
    on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
 
 `slurm/ila.sh` chains them in one 1-GPU job:

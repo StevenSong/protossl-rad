@@ -6,6 +6,7 @@ import torch
 
 from protossl_rad.defines import UNKNOWN_LABEL
 from protossl_rad.downstream import (
+    PROBE_C,
     assign_prototypes,
     assigned_supproto,
     association_matrix,
@@ -264,20 +265,51 @@ def test_embeddings_match_the_supproto_forward():
     assert out["source_ids"].tolist() == [0, 0, 1, 1, 2, 2]
 
 
-def test_probe_single_l2_and_bootstrap():
+def test_probe_fixed_c_and_bootstrap():
     gen = torch.Generator().manual_seed(4)
     y = {p: (torch.rand(n, 2, generator=gen) < 0.5).long() for p, n in [("train", 80), ("val", 20), ("test", 40)]}
     x = {p: v.float() * 2 + 0.5 * torch.randn(v.shape, generator=gen) for p, v in y.items()}  # separable-ish
     ids = {p: torch.arange(len(v)) // 2 for p, v in y.items()}
-    report, probs = probe(x, y, ids, ["a", "b"], l2_grid=[1e-3], n_boot=50)
-    assert report["l2"] == 1e-3 and report["val_macro_auroc_by_l2"] == {}
+    report, probs = probe(x, y, ids, ["a", "b"], n_boot=50)
+    assert report["C"] == PROBE_C
     assert set(report["parts"]) == {"test"} and probs["test"].shape == (40, 2)
     r = report["parts"]["test"]
     assert r["macro_auroc"] > 0.9
     assert r["macro_auroc_ci"][0] <= r["macro_auroc"] <= r["macro_auroc_ci"][1] + 1e-9
     assert set(r["auprc_ci"]) == {"a", "b"}
+    del x["val"], y["val"], ids["val"]  # val is not needed
     report, _ = probe(x, y, ids, ["a", "b"], n_boot=0)
-    assert len(report["val_macro_auroc_by_l2"]) > 1 and "macro_auroc_ci" not in report["parts"]["test"]
+    assert "macro_auroc_ci" not in report["parts"]["test"]
+
+
+def test_probe_has_sklearns_c_optimum():
+    # per label, on that label's known images: sklearn LogisticRegression(C)'s C * summed log loss + |w|^2 / 2
+    gen = torch.Generator().manual_seed(5)
+    x = torch.randn(200, 5, generator=gen, dtype=torch.float64)
+    y = (x[:, :2] + torch.randn(200, 2, generator=gen, dtype=torch.float64) > 0).long()
+    y[:60, 1] = UNKNOWN_LABEL
+    c, ids = 0.05, torch.arange(200)
+    parts = ("train", "test")
+    x_parts, y_parts, id_parts = (dict.fromkeys(parts, v) for v in (x, y, ids))
+    _, probs = probe(x_parts, y_parts, id_parts, ["a", "b"], c=c, n_boot=0)
+    z = (x - x.mean(0)) / x.std(0)
+    for label in range(2):
+        known = y[:, label] != UNKNOWN_LABEL
+        zk, yk = z[known], y[known, label].double()
+        w = torch.zeros(5, dtype=torch.float64, requires_grad=True)
+        b = torch.zeros((), dtype=torch.float64, requires_grad=True)
+        opt = torch.optim.LBFGS([w, b], max_iter=1000, tolerance_grad=1e-12, line_search_fn="strong_wolfe")
+
+        def closure():
+            opt.zero_grad()
+            logits = zk @ w + b
+            loss = c * torch.nn.functional.binary_cross_entropy_with_logits(logits, yk, reduction="sum") + w @ w / 2
+            loss.backward()
+            return loss
+
+        opt.step(closure)
+        expected = torch.sigmoid(z @ w + b).detach()
+        torch.testing.assert_close(probs["test"][:, label].double(), expected, atol=1e-4, rtol=0)
 
 
 def test_assigned_supproto_matches_as_its_source():
