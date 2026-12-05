@@ -164,7 +164,7 @@ and raw uncertain labels per label and split.
 5. makes the files read-only and publishes the directory with a single rename
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
-so the recorded commit is the code that ran: `experiments/build-data-manifests.sh` builds mcr-v2 and brax-v1, each
+so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2 and brax-v1, each
 followed by a verify job.
 
 The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
