@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Frozen transfer of a pretrained bank to a downstream dataset, ProtoSSL's ila experiments in one job on 1 GPU:
 # learn-prototype-assignments -> project-prototypes-supervised -> compute-embeddings (protossl_rad.trainer), then
-# linear-probe (protossl_rad.tools.probe_embeddings). Run it through slurm/submit.sh:
+# linear-probe (protossl_rad.tools.probe_embeddings). As in ProtoSSL, the GPU only runs the forward passes (activations
+# on the training images, the projection's search, the embeddings); the assignment and the probe run on the CPU. Run it
+# through slurm/submit.sh:
 #
 #   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <dataset>/<experiment> <seed> <export> \
 #     --data-manifest <downstream data manifest> --labels <label set> --dataset <downstream dataset> <its root> \
@@ -87,4 +89,4 @@ run_stage project-prototypes-supervised "${trainer[@]}" --pipeline-stage project
 run_stage compute-embeddings "${trainer[@]}" --pipeline-stage compute-embeddings \
   --pretrained-weights "$runs/project-prototypes-supervised/latest/protossl_export.pth" "$@"
 run_stage linear-probe protossl_rad.tools.probe_embeddings --output-path \
-  --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed" --device cuda
+  --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed"

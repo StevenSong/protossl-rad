@@ -384,7 +384,9 @@ def learn_prototype_assignments(args: argparse.Namespace, data: Data, device: to
     _log(args.output_dir, {"event": "start", "stage": "assign", "train_images": len(train_dataset)})
     autocast = AUTOCAST_DTYPES.get(_config(args).autocast_dtype) if device.type == "cuda" else None
     features = compute_embeddings(backbone, bank, _loader(args, train_dataset, device), device, autocast)
-    assignment = assign_prototypes(features["embeddings"].to(device), features["labels"], n_per_label, seed=args.seed)
+    # on the CPU, as ProtoSSL's: the GPU only runs the forward pass (compute_embeddings returns CPU tensors), so the
+    # effect sizes and their negative resamples don't depend on the device
+    assignment = assign_prototypes(features["embeddings"], features["labels"], n_per_label, seed=args.seed)
     model = assigned_supproto(backbone, bank, assignment.selected_indices_by_class, args.chunk_size)
     _save(
         {"label_names": data.label_names, **assignment._asdict()},

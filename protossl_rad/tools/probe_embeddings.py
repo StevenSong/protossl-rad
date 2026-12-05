@@ -1,7 +1,7 @@
 """The linear probe on a compute-embeddings stage's embeddings.pt (as ProtoSSL's scripts/_linear_probe.py +
 _eval_probs_bootstrapped.py): one logistic regression per label on the standardized train embeddings with ProtoSSL's
 fixed C (sklearn's convention), scored on test with AUROC / AUPRC per label and macro and 95% patient-bootstrap
-intervals (ProtoSSL: a per-label image bootstrap).
+intervals (ProtoSSL: a per-label image bootstrap). On the CPU, as ProtoSSL's.
 
     python -m protossl_rad.tools.probe_embeddings --prototype-embeddings <embeddings.pt> --output-path <empty dir>
 
@@ -25,7 +25,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--random-seed", type=int, default=0, help="the bootstrap's")
     parser.add_argument("--n-boot", type=int, default=1000)
     parser.add_argument("--C", type=float, default=PROBE_C, help="inverse L2 strength, as sklearn's LogisticRegression")
-    parser.add_argument("--device", default="cpu", help="where the probes are fit")
     return parser.parse_args(argv)
 
 
@@ -46,7 +45,6 @@ def main(argv: list[str] | None = None) -> None:
         c=args.C,
         n_boot=args.n_boot,
         seed=args.random_seed,
-        device=args.device,
     )
     report = {
         "prototype_embeddings": os.path.abspath(args.prototype_embeddings),

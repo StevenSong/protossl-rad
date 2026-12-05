@@ -31,18 +31,17 @@ def probe(
     c: float = PROBE_C,
     n_boot: int = 1000,
     seed: int = 0,
-    device: str | torch.device = "cpu",
 ) -> tuple[dict, dict[str, torch.Tensor]]:
     """
     embeddings / labels / source_ids: part -> (N, D) / (N, C) / (N,), with "train" (fit), every other part but "val" is
     scored. one logistic regression per label on embeddings standardized with the train statistics, regularized as
     sklearn's LogisticRegression(C=c). returns the report (per scored part: AUROC / AUPRC per label and macro, with 95%
-    patient-bootstrap intervals) and part -> (N, C) probabilities
+    patient-bootstrap intervals) and part -> (N, C) probabilities. on the CPU, as ProtoSSL's
     """
-    x_train = embeddings["train"].float().to(device)
+    x_train = embeddings["train"].float().cpu()
     mean, std = x_train.mean(0), x_train.std(0).clamp(min=1e-6)
-    z = {p: (x.float().to(device) - mean) / std for p, x in embeddings.items()}
-    y_train = labels["train"].to(device)
+    z = {p: (x.float().cpu() - mean) / std for p, x in embeddings.items()}
+    y_train = labels["train"].cpu()
     # sklearn minimizes C * (summed log loss) + |w|^2 / 2 per label; fit_probe minimizes the mean over the n_labels of
     # each label's mean log loss + l2 / 2 * |w|^2, the same optimum with l2 = 1 / (n_labels * C * known images)
     n_known = (y_train != UNKNOWN_LABEL).sum(0).clamp(min=1).float()
@@ -53,7 +52,7 @@ def probe(
     for part in embeddings:
         if part in ("train", "val"):
             continue
-        logits = (z[part] @ w + b).cpu()
+        logits = z[part] @ w + b
         probs[part] = torch.sigmoid(logits)
         r = _scores(logits, labels[part], label_names)
         order, starts, counts = _patient_index(source_ids[part])
