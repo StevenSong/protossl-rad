@@ -218,9 +218,9 @@ def _config(args: argparse.Namespace, **kwargs) -> TrainConfig:
         **kwargs,
     )
 
-    # learn-prototypes-supervised's
+
 def learn_config(args: argparse.Namespace) -> TrainConfig:
-    # learn-prototypes-supervised's (also what stage_runs adopt checks an old export against)
+    # learn-prototypes-supervised's
     return _config(
         args,
         warm_epochs=args.warm_epochs,
