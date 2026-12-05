@@ -31,8 +31,9 @@ for a in "$@"; do
   [[ $a == --pipeline-stage* || $a == --output-dir* || $a == --pretrained-weights* || $a == --seed* ]] &&
     { echo "$usage" >&2; exit 1; }
 done
-((${SLURM_GPUS_ON_NODE:-0} == 1 && SLURM_NTASKS == 1)) ||
-  { echo "1 GPU, 1 task: --gres=gpu:1 (got ${SLURM_GPUS_ON_NODE:-0} GPUs, $SLURM_NTASKS tasks)" >&2; exit 1; }
+# Slurm sets SLURM_NTASKS only when a task count was asked for; otherwise the job has 1
+((${SLURM_GPUS_ON_NODE:-0} == 1 && ${SLURM_NTASKS:-1} == 1)) ||
+  { echo "1 GPU, 1 task: --gres=gpu:1 (got ${SLURM_GPUS_ON_NODE:-0} GPUs, ${SLURM_NTASKS:-1} tasks)" >&2; exit 1; }
 
 root=${PROTOSSL_RAD_RUN_ROOT:-$HOME/protossl-rad-run}
 shared=${PROTOSSL_RAD_SHARED_ROOT:-/shared/gpudata/songs1/protossl-rad-shared}
