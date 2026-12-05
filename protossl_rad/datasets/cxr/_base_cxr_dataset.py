@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 
 import numpy as np
 import pandas as pd
@@ -70,12 +70,14 @@ class BaseCXRDataset(Dataset, ABC):
         build_cache: bool,
         report_labels_path: str | None = None,
         image_manifest: str | None = None,
+        image_ids: Collection[str] | None = None,
         reader: SourceReader = read_cxr_image,
     ):
         # report_labels_path: full path to the dataset's directory of the report label export (see `_report_labels`),
         # keeps only images of studies with a labelled section and attaches their binary CheXbert labels. sets
         # labels / label_names (None without report labels), subclasses with their own labels set them after this.
         # image_manifest: full path to an image manifest (see `_image_manifest`), keeps exactly its images of the split
+        # image_ids: also keep only these images (e.g. a training subset), ids stay those of full_df
         # full_df covers every split, so ids are stable no matter which split/views are selected
         missing_cols = set(REQUIRED_COLUMNS) - set(full_df.columns)
         assert not missing_cols, f"metadata is missing columns: {missing_cols}"
@@ -125,6 +127,8 @@ class BaseCXRDataset(Dataset, ABC):
             )
             listed = set(listed.loc[listed["split"] == split, "image_id"])
             mask &= full_df["image_id"].isin(listed)
+        if image_ids is not None:
+            mask &= full_df["image_id"].isin(image_ids)
         df = full_df[mask].reset_index(drop=True)
         if image_manifest is not None and len(df) != len(listed):
             dropped = sorted(listed - set(df["image_id"]))

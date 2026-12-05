@@ -1,0 +1,103 @@
+from collections.abc import Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+# ProtoSSL's (the ECG line of work) data preparation for datasets without author splits, see its
+# data-preprocessing/README.md and create-zzu-subsets.ipynb (github.com/StevenSong/ProtoSSL):
+# - splits: patient-level multilabel stratification (`stratify_groups`, its PTB-XL stratifier) on binned age, sex and
+#   the labels, patient-level variables = max over the patient's records (a patient can be in several age bins)
+# - nested training subsets (`nested_train_subsets`): one random positive record per label is held out and added to
+#   every subset, the rest subsampled stratified by age bin x sex, each subset from the previous (larger) one
+AGE_BINS = [0, 20, 40, 60, 80, 300]  # ProtoSSL's 20-year bins, right edge 300 (ages are censored, e.g. "85 or more")
+SUBSET_SEED = 42
+
+
+def age_bin(age: pd.Series) -> pd.Series:
+    # ProtoSSL's pd.cut codes: (0, 20], (20, 40], ... -> 0, 1, ...; age 0 (and missing) -> -1, a bin of its own
+    return pd.Series(pd.cut(age, bins=AGE_BINS).cat.codes, index=age.index)
+
+
+def stratify_groups(
+    membership: np.ndarray,
+    sizes: np.ndarray,
+    fractions: Mapping[str, float],
+    *,  # enforce kwargs
+    seed: int = 0,
+) -> np.ndarray:
+    """
+    ProtoSSL's PTB-XL stratifier (Sechidis et al. 2011, from Strodthoff et al. 2020's PTB-XL code), groups (patients)
+    never split: each class is split close to `fractions` in groups, and the records (images) overall.
+    classes are taken rarest first (fewest groups not yet placed); its groups, last first, each go to the split still
+    missing the most groups of that class, ties to the split missing the most records, then a seeded random one
+    :param membership: (G, K) bool, the group has the class (a label, an age bin, a sex); every group has >= 1 class
+    :param sizes: (G,) records per group
+    :param fractions: split name -> fraction, summing to 1
+    :return: (G,) split names
+    """
+    names = list(fractions)
+    frac = np.array([fractions[n] for n in names], dtype=float)
+    if not np.isclose(frac.sum(), 1) or (frac <= 0).any():
+        raise ValueError(f"fractions must be positive and sum to 1, got {dict(fractions)}")
+    membership = np.asarray(membership, dtype=bool)
+    sizes = np.asarray(sizes, dtype=float)
+    if not membership.any(axis=1).all():
+        raise ValueError("every group needs a class (ProtoSSL adds a no-label class)")
+    rng = np.random.RandomState(seed)
+    class_need = frac[:, None] * membership.sum(axis=0)[None]  # (S, K) groups each split still misses
+    record_need = frac * sizes.sum()  # (S,) records each split still misses
+    split = np.full(len(sizes), -1)
+    remaining = membership.copy()
+    while remaining.any():
+        counts = remaining.sum(axis=0)
+        k = np.where(counts > 0, counts, np.iinfo(counts.dtype).max).argmin()
+        for g in np.flatnonzero(remaining[:, k])[::-1]:
+            best = np.flatnonzero(class_need[:, k] == class_need[:, k].max())
+            if len(best) > 1:
+                best = best[record_need[best] == record_need[best].max()]
+            s = best[0] if len(best) == 1 else rng.choice(best)
+            split[g] = s
+            class_need[s] -= membership[g]
+            record_need[s] -= sizes[g]
+            remaining[g] = False
+    return np.array(names)[split]
+
+
+def nested_train_subsets(
+    labels: pd.DataFrame,
+    strata: pd.Series,
+    sizes: Sequence[int],
+    *,  # enforce kwargs
+    seed: int = SUBSET_SEED,
+) -> dict[int, pd.Index]:
+    """
+    ProtoSSL's nested training subsets, its notebooks' code: one random positive row per label is held out (the same
+    row can serve several labels) and added to every subset, so each subset has every label; the other rows are
+    subsampled stratified by `strata` (sklearn's train_test_split), each subset from the next larger one
+    :param labels: (N, C) the training rows' labels (1 = positive), indexed by row id, in a fixed order
+    :param strata: (N,) stratum per row (ProtoSSL: age bin x sex), same index
+    :param sizes: subset sizes in rows, held-out rows included
+    :return: size -> the subset's row ids, in `labels`' order
+    """
+    from sklearn.model_selection import train_test_split
+
+    rng = np.random.default_rng(seed)
+    held_out = set()
+    for label in labels.columns:
+        positives = labels.index[(labels[label] == 1).to_numpy()]
+        if positives.empty:
+            raise ValueError(f"no training positives for {label}")
+        held_out.add(rng.choice(positives, 1).item())
+    held = labels.index.isin(list(held_out))
+    current = labels.index[~held]
+    if (strata.loc[current].value_counts() < 2).any():
+        raise ValueError(f"strata with < 2 rows: {strata.loc[current].value_counts().loc[lambda c: c < 2].to_dict()}")
+    out = {}
+    for size in sorted(sizes, reverse=True):
+        if not len(held_out) < size < len(current) + len(held_out):
+            raise ValueError(f"subset size {size} must be within ({len(held_out)}, {len(current) + len(held_out)})")
+        _, current = train_test_split(
+            current, test_size=size - len(held_out), stratify=strata.loc[current], random_state=seed
+        )
+        out[size] = labels.index[held | labels.index.isin(current)]
+    return out

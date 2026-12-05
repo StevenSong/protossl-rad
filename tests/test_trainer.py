@@ -28,7 +28,9 @@ class ToyDownstream(torch.utils.data.Dataset):
     # and negatives, one unknown label
     name = "toy-downstream"
 
-    def __init__(self, *, dataset_path, split, views=None, transform=None, unknown=True, label_subset=None):
+    def __init__(
+        self, *, dataset_path, split, views=None, transform=None, unknown=True, label_subset=None, train_subset=None
+    ):
         n, seed = SPLITS[split]
         gen = torch.Generator().manual_seed(seed)
         self.pixels = torch.randint(0, 256, (n, 56, 56), generator=gen, dtype=torch.uint8)
@@ -42,6 +44,10 @@ class ToyDownstream(torch.utils.data.Dataset):
             self.label_names = list(label_subset)
         self.source_ids = torch.arange(n) // 2
         self._df = pd.DataFrame({"image_id": [f"{split}-{i}" for i in range(n)]})
+        if train_subset is not None:  # the first train_subset images
+            assert split == "train"
+            self.pixels, self.labels = self.pixels[:train_subset], self.labels[:train_subset]
+            self.source_ids, self._df = self.source_ids[:train_subset], self._df[:train_subset]
         self.transform = transform
 
     def __len__(self):
@@ -296,7 +302,27 @@ def test_label_subset(tmp_path, toy_downstream):
     with pytest.raises(ValueError, match="has labels"):
         stage("project-prototypes-supervised", tmp_path / "project", assigned, toy_downstream)
     stage("project-prototypes-supervised", tmp_path / "project2", assigned, toy_downstream, "--label-subset", "c", "a")
-    with pytest.raises(ValueError, match="--label-subset is for a downstream dataset"):
+    with pytest.raises(ValueError, match="are for a downstream dataset"):
         argv = "--pipeline-stage compute-embeddings --output-dir x --pretrained-weights w --pretrained-weights-sha256 s"
         argv += " --label-set ls --label-set-sha256 h --dataset mimic-cxr m --label-subset a"
         trainer.Data(trainer.parse_args(argv.split()))
+
+
+def test_train_subset(tmp_path, toy_downstream):
+    # the train split only: assignment, projection and the probe's training images; val and test whole
+    source = make_source_export(tmp_path / "source.pth")
+    assigned = stage(
+        "learn-prototype-assignments",
+        tmp_path / "assign",
+        source,
+        toy_downstream,
+        "--train-subset",
+        "12",
+        "--n-prototypes-per-label",
+        "2",
+    )
+    assert read_metrics(tmp_path / "assign")[0]["train_images"] == 12
+    assert load_pretrained(assigned[0])[2]["meta"]["train_subset"] == 12
+    stage("compute-embeddings", tmp_path / "embed", assigned, toy_downstream, "--train-subset", "12")
+    embeddings = torch.load(tmp_path / "embed" / "embeddings.pt", weights_only=True)
+    assert [len(embeddings[p]["labels"]) for p in ("train", "val", "test")] == [12, 8, 10]

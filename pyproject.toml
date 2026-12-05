@@ -9,7 +9,7 @@ description = "ProtoSSL on radiology images: datasets, ProtoViT-style prototype 
 requires-python = ">=3.10"
 # loose so the DINOv2 pretraining repo can install this next to its own pinned torch/xformers; this repo's own env is
 # pinned by tool.uv.constraint-dependencies and uv.lock
-dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm"]
+dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm", "scikit-learn"]
 
 [project.optional-dependencies]
 dicom = ["pydicom", "pylibjpeg", "pylibjpeg-openjpeg"]

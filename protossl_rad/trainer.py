@@ -115,8 +115,9 @@ class Data:
         self.paths = dict(args.dataset)
         self.upstream = args.label_set is not None
         self.label_subset = args.label_subset
-        if self.upstream and self.label_subset is not None:
-            raise ValueError("--label-subset is for a downstream dataset, a label set has all CheXbert labels")
+        self.train_subset = args.train_subset
+        if self.upstream and (self.label_subset is not None or self.train_subset is not None):
+            raise ValueError("--label-subset and --train-subset are for a downstream dataset")
         if self.upstream:
             if args.label_set_sha256 is None:
                 raise ValueError("--label-set needs --label-set-sha256")
@@ -139,13 +140,20 @@ class Data:
             if self.name not in DOWNSTREAM_DATASETS:
                 raise ValueError(f"{self.name} is not a downstream dataset, expected one of {DOWNSTREAM_DATASETS}")
             self.label_names = None  # the dataset's, set by the first split
-            self.provenance = {"dataset": self.name, "dataset_path": self.root, "label_subset": self.label_subset}
+            self.provenance = {
+                "dataset": self.name,
+                "dataset_path": self.root,
+                "label_subset": self.label_subset,
+                "train_subset": self.train_subset,
+            }
 
     def split(self, split: str, transform) -> ConcatDataset:
         if self.upstream:
             data = make_pretrain_dataset(split=split, transform=transform, **self.common)
         else:
             subset = {} if self.label_subset is None else {"label_subset": self.label_subset}
+            if split == "train" and self.train_subset is not None:
+                subset["train_subset"] = self.train_subset
             dataset = make_dataset(
                 self.name, dataset_path=self.root, split=split, views=PRETRAIN_VIEWS, transform=transform, **subset
             )
@@ -460,6 +468,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="+",
         metavar="LABEL",
         help="a downstream dataset's labels to keep, in this order (default: all of them)",
+    )
+    parser.add_argument(
+        "--train-subset",
+        type=int,
+        metavar="N",
+        help="a downstream dataset's nested training subset of N images (ProtoSSL's data subset experiments), "
+        "val and test stay whole",
     )
     parser.add_argument(
         "--n-prototypes-per-label",
