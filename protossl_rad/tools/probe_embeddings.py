@@ -32,7 +32,11 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if os.path.isdir(args.output_path) and os.listdir(args.output_path):
         raise FileExistsError(f"{args.output_path} is not empty")
-    data = torch.load(args.prototype_embeddings, map_location="cpu", weights_only=True)
+    # --prototype-embeddings may be a stage's latest/, which can move to a new run: read the file it points to now
+    # (published files never change), whose sha256 the report records
+    embeddings_file = os.path.realpath(args.prototype_embeddings)
+    embeddings_sha256 = file_sha256(embeddings_file)
+    data = torch.load(embeddings_file, map_location="cpu", weights_only=True)
     parts = [p for p in ("train", "val", "test") if p in data]
     missing = {"train", "test"} - set(parts)
     if missing:
@@ -48,7 +52,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     report = {
         "prototype_embeddings": os.path.abspath(args.prototype_embeddings),
-        "prototype_embeddings_sha256": file_sha256(args.prototype_embeddings),
+        "prototype_embeddings_realpath": embeddings_file,
+        "prototype_embeddings_sha256": embeddings_sha256,
         "label_names": data["label_names"],
         "n_images": {p: len(data[p]["labels"]) for p in parts},
         "embeddings_meta": data["meta"],

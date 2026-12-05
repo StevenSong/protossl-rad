@@ -195,12 +195,28 @@ def _is_projected(meta: dict) -> bool:
     return bool(meta.get("projected", meta.get("pushed", False)))
 
 
+def resolve_weights(args: argparse.Namespace) -> None:
+    """
+    sets args.weights_file and args.weights_sha256, the file the stage reads and records (rank 0's on every rank):
+    --pretrained-weights may be another stage's latest/, which can move to a new run while this one runs, so every
+    load reads the file it pointed to at the start (published files never change)
+    """
+    resolved = [None]
+    if not dist.is_initialized() or dist.get_rank() == 0:
+        weights_file = os.path.realpath(args.pretrained_weights)
+        resolved = [(weights_file, file_sha256(weights_file))]
+    if dist.is_initialized():
+        dist.broadcast_object_list(resolved, src=0)
+    args.weights_file, args.weights_sha256 = resolved[0]
+
+
 def _provenance(args: argparse.Namespace, data: Data) -> dict:
     # this stage's: its weights, data, commit and job
     return {
         "pipeline_stage": args.pipeline_stage,
         "pretrained_weights": os.path.abspath(args.pretrained_weights),
-        "pretrained_weights_sha256": file_sha256(args.pretrained_weights),
+        "pretrained_weights_realpath": args.weights_file,
+        "pretrained_weights_sha256": args.weights_sha256,
         **data.provenance,
         "commit": os.environ.get("PROTOSSL_RAD_COMMIT"),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
@@ -258,26 +274,33 @@ def _loader(args: argparse.Namespace, dataset, device: torch.device) -> DataLoad
         yield batch
 
 
-def _labelled_supproto(args: argparse.Namespace, export: tuple, data: Data) -> SupProto:
+def _check_labelled(args: argparse.Namespace, source: dict, data: Data) -> None:
     """
-    the SupProto of a loaded export (load_pretrained's) whose bank is label-specific (learn-prototypes-supervised's,
-    learn-prototype-assignments' or project-prototypes-supervised's) for the data's labels, matched as its bank. the
-    bank must have been labelled on the same images, label set and subsets as the data
+    :param source: the meta of an export whose bank must be label-specific (learn-prototypes-supervised's,
+        learn-prototype-assignments' or project-prototypes-supervised's) for the data's labels, labelled on the same
+        images, label set and subsets as the data
     """
-    backbone, bank, info = export
-    source = info["meta"]
-    label_names = data.label_names
     if "label_names" not in source or "n_prototypes_per_label" not in source:
         raise ValueError(
             f"{args.pretrained_weights} has no label-specific bank (label_names, n_prototypes_per_label): "
             "run learn-prototype-assignments on it first"
         )
-    if source["label_names"] != label_names:
-        raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {label_names}")
+    if source["label_names"] != data.label_names:
+        raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {data.label_names}")
     data.check_same_data(source, args.pretrained_weights)
+
+
+def _labelled_supproto(args: argparse.Namespace, export: tuple, data: Data) -> SupProto:
+    """
+    the SupProto of a loaded export (load_pretrained's) whose bank is label-specific for the data (`_check_labelled`),
+    matched as its bank
+    """
+    backbone, bank, info = export
+    source = info["meta"]
+    _check_labelled(args, source, data)
     model = SupProto(
         backbone=backbone,
-        n_labels=len(label_names),
+        n_labels=len(data.label_names),
         n_prototypes_per_label=source["n_prototypes_per_label"],
         n_subprototypes=bank.n_subprototypes,
         radius=bank.radius,
@@ -298,8 +321,8 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
     train_dataset = data.split("train", train_transform())
     torch.manual_seed(args.seed)  # the bank init, the same on every rank
     meta = _provenance(args, data)
-    if _is_export(args.pretrained_weights):
-        export = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    if _is_export(args.weights_file):
+        export = load_pretrained(args.weights_file, chunk_size=args.chunk_size)
         model, info = _labelled_supproto(args, export, data), export[2]
         if args.n_prototypes_per_label not in (None, model.n_prototypes_per_label):
             raise ValueError(f"{args.pretrained_weights} has {model.n_prototypes_per_label} prototypes per label")
@@ -316,7 +339,7 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
                 f"{args.pretrained_weights} is neither an export nor the released dinov2_vitb14_pretrain.pth"
             )
         backbone = VisionTransformer(**DINOV2_VITB14)
-        state = torch.load(args.pretrained_weights, map_location="cpu", weights_only=True)
+        state = torch.load(args.weights_file, map_location="cpu", weights_only=True)
         backbone.load_state_dict(state, strict=True)
         model = SupProto(
             backbone=backbone,
@@ -343,7 +366,7 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
 
 
 def project_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
-    export = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    export = load_pretrained(args.weights_file, chunk_size=args.chunk_size)
     info = export[2]
     source = info["meta"]
     if _is_projected(source):
@@ -376,7 +399,7 @@ def project_prototypes_supervised(args: argparse.Namespace, data: Data, device: 
 
 
 def learn_prototype_assignments(args: argparse.Namespace, data: Data, device: torch.device) -> None:
-    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    backbone, bank, info = load_pretrained(args.weights_file, chunk_size=args.chunk_size)
     backbone.to(device).eval()
     bank.to(device)
     train_dataset = data.split("train", preprocessing_transform(info["preprocessing"]))
@@ -429,7 +452,9 @@ def learn_prototype_assignments(args: argparse.Namespace, data: Data, device: to
 
 
 def compute_embeddings_stage(args: argparse.Namespace, data: Data, device: torch.device) -> None:
-    backbone, bank, info = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
+    backbone, bank, info = load_pretrained(args.weights_file, chunk_size=args.chunk_size)
+    # the probe trains on the bank's training images: the bank was assigned / projected on this data
+    _check_labelled(args, info["meta"], data)
     backbone.to(device).eval()
     bank.to(device)
     transform = preprocessing_transform(info["preprocessing"])
@@ -533,6 +558,7 @@ def main(argv: list[str] | None = None) -> None:
     if rank == 0 and os.path.isdir(args.output_dir) and os.listdir(args.output_dir):
         raise FileExistsError(f"{args.output_dir} is not empty")
     os.makedirs(args.output_dir, exist_ok=True)
+    resolve_weights(args)
     RUN[args.pipeline_stage](args, Data(args), device)
     if dist.is_initialized():
         dist.destroy_process_group()

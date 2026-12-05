@@ -308,6 +308,7 @@ def learn_from(weights, out, data, *extra):
             *extra,
         ]
     )
+    trainer.resolve_weights(args)
     trainer.learn_prototypes_supervised(args, trainer.Data(args), torch.device("cpu"))
 
 
@@ -392,6 +393,11 @@ def test_stages_check_the_bank_was_labelled_on_the_same_data(tmp_path, toy_downs
     assigned = stage("learn-prototype-assignments", tmp_path / "assign", source, toy_downstream, *extra)
     with pytest.raises(ValueError, match="train_subset 12"):
         stage("project-prototypes-supervised", tmp_path / "a", assigned, toy_downstream)
+    # the probe trains on the bank's training images
+    with pytest.raises(ValueError, match="train_subset 12"):
+        stage("compute-embeddings", tmp_path / "e", assigned, toy_downstream)
+    with pytest.raises(ValueError, match="no label-specific bank"):
+        stage("compute-embeddings", tmp_path / "u", source, toy_downstream)
     with pytest.raises(ValueError, match="label_set toy"):
         stage(
             "project-prototypes-supervised",
@@ -630,3 +636,25 @@ def test_verify_runs_without_a_label_set(tmp_path, toy_pretrain, capsys):
     data.write_bytes(data.read_bytes() + b"\n")
     problems = verify_runs.verify([export])
     assert len(problems) == 1 and "doesn't match the checksum" in problems[0]
+
+
+def test_stages_read_the_weights_latest_pointed_to_at_the_start(tmp_path, toy_downstream):
+    # another stage's latest/ moving to a new run while this one runs: the stage reads and records the file it pointed
+    # to when it started
+    first = make_source_export(tmp_path / "v1.pth")
+    second = make_source_export(tmp_path / "v2.pth", n_prototypes=10)
+    latest = tmp_path / "latest.pth"
+    latest.symlink_to(first[0])
+    args = trainer.parse_args(
+        ["--pipeline-stage", "learn-prototype-assignments", "--output-dir", str(tmp_path / "assign")]
+        + ["--pretrained-weights", str(latest), *toy_downstream, *COMMON, "--n-prototypes-per-label", "2"]
+    )
+    trainer.resolve_weights(args)
+    Path(args.output_dir).mkdir()
+    latest.unlink()
+    latest.symlink_to(second[0])
+    trainer.learn_prototype_assignments(args, trainer.Data(args), torch.device("cpu"))
+    meta = load_pretrained(str(tmp_path / "assign" / "protossl_export.pth"))[2]["meta"]
+    assert meta["pretrained_weights"] == str(latest) and meta["pretrained_weights_realpath"] == first[0]
+    assert meta["pretrained_weights_sha256"] == first[1]
+    assert torch.load(tmp_path / "assign" / "assignment.pt", weights_only=True)["association_matrix"].shape[0] == 12
