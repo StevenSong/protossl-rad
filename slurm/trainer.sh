@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# One stage of ProtoSSL's pipeline (protossl_rad.trainer --pipeline-stage), one srun task per GPU on one node. Run it
-# through slurm/submit.sh. learn-prototypes-supervised: 1 whole node, 4 GPUs x 80 = ProtoSSL MCR's global batch of 320:
+# One stage of ProtoSSL's pipeline (protossl_rad.trainer --pipeline-stage), one srun task per GPU on one node, as a
+# stage run of <dataset>/<experiment> at <seed> (protossl_rad.tools.stage_runs). Run it through slurm/submit.sh.
+# learn-prototypes-supervised: 1 whole node, 4 GPUs x 80 = ProtoSSL MCR's global batch of 320:
 #
-#   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
+#   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh pretrain/supproto-mcr 0 \
 #     --pipeline-stage learn-prototypes-supervised \
 #     --data-manifest <data manifest dir> --labels chexbert14 \
 #     --dataset chexpertplus <root> --dataset mimic-cxr <root> --dataset rexgradient <root> \
@@ -10,30 +11,47 @@
 #
 # project-prototypes-supervised runs the same way on fewer GPUs if wanted; the other stages take 1 GPU, 1 task
 # (--gres=gpu:1). One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole
-# nodes) of dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here:
-# node-local ~/protossl-rad-run/runs/<job-id>/<stage>/. When the job ends, every file the stage wrote (and on a
-# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published,
-# read-only, to PROTOSSL_RAD_SHARED_ROOT/runs/<job-id>/<stage>/.
+# nodes) of dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. The stage's run dir is
+# PROTOSSL_RAD_SHARED_ROOT/runs/seed<seed>/<dataset>/<experiment>/<stage>/: if its latest run has the same options
+# and inputs, the job only prints SKIP. Otherwise the stage runs in node-local ~/protossl-rad-run/staging/<job-id>/
+# (--output-dir, set here; <seed> is its --seed). When it ends, every file it wrote (and on a collective timeout,
+# every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published, read-only, to the run
+# dir's v<N>-<job-id>/, and if it succeeded, latest points there.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
   { echo "run through slurm/submit.sh (needs a Slurm job and slurm/job.sh's env)" >&2; exit 1; }
-usage="usage: slurm/trainer.sh --pipeline-stage <stage> <trainer options, without --output-dir>"
+usage="usage: slurm/trainer.sh <dataset>/<experiment> <seed> --pipeline-stage <stage> <trainer options, without
+  --output-dir and --seed>"
+(($# >= 2)) || { echo "$usage" >&2; exit 1; }
+run=$1 seed=$2
+shift 2
+[[ $run =~ ^[a-z0-9.-]+/[a-z0-9.-]+$ ]] || { echo "bad <dataset>/<experiment> $run" >&2; exit 1; }
+[[ $seed =~ ^[0-9]+$ ]] || { echo "bad seed $seed" >&2; exit 1; }
 stage=
 args=("$@")
-for ((i = 0; i + 1 < ${#args[@]}; i++)); do
-  [[ ${args[i]} == --pipeline-stage ]] && stage=${args[i + 1]}
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ ${args[i]} == --output-dir* || ${args[i]} == --seed* ]] && { echo "$usage" >&2; exit 1; }
+  [[ ${args[i]} == --pipeline-stage ]] && stage=${args[i + 1]:-}
 done
 [[ $stage =~ ^[a-z-]+$ ]] || { echo "$usage" >&2; exit 1; }
+args=(--seed "$seed" "${args[@]}")
 
 root=${PROTOSSL_RAD_RUN_ROOT:-$HOME/protossl-rad-run}
 shared=${PROTOSSL_RAD_SHARED_ROOT:-/shared/gpudata/songs1/protossl-rad-shared}
-out=$root/runs/$SLURM_JOB_ID/$stage
-
 ((SLURM_JOB_NUM_NODES == 1)) || { echo "one node only (see the top of this script)" >&2; exit 1; }
 [[ $SLURM_TASKS_PER_NODE =~ ^[0-9]+$ ]] || { echo "unexpected SLURM_TASKS_PER_NODE $SLURM_TASKS_PER_NODE" >&2; exit 1; }
 ((SLURM_TASKS_PER_NODE == ${SLURM_GPUS_ON_NODE:-0})) ||
   { echo "need one task per GPU: $SLURM_TASKS_PER_NODE tasks, ${SLURM_GPUS_ON_NODE:-0} GPUs" >&2; exit 1; }
+res=$(python -m protossl_rad.tools.stage_runs begin "$shared/runs/seed$seed/$run/$stage" protossl_rad.trainer \
+  "${args[@]}")
+read -r action dest <<<"$res"
+if [[ $action == skip ]]; then
+  echo "$stage: SKIP, $dest ran with these options and inputs"
+  exit 0
+fi
+out=$root/staging/$SLURM_JOB_ID/$stage
+
 # A hung collective tears the process down after the NCCL timeout, and srun then the job, instead of holding the GPUs.
 export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 # One torch thread per physical core of the task's CPU share.
@@ -54,17 +72,16 @@ export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=$traces/rank_  # torch 2.7's name (TORCH_
 # that stopped issuing collectives is blocked
 export PYTHONFAULTHANDLER=1
 mkdir -p "$out" "$traces"
-echo "$stage: $SLURM_NTASKS GPUs, output_dir $out"
+echo "$stage: $SLURM_NTASKS GPUs, output_dir $out, publishing to $dest"
 
-dest=$shared/runs/$SLURM_JOB_ID/$stage
 publish() { # src, name: one read-only copy, visible only once complete
-  mkdir -p "$dest"
   cp "$1" "$dest/.$2.tmp"
   chmod a-w "$dest/.$2.tmp"
   mv "$dest/.$2.tmp" "$dest/$2"
   echo "published $dest/$2"
 }
-# Also when the stage fails: the metrics so far and any NCCL traces. Not the .tmp files of unfinished saves.
+# Also when the stage fails: the metrics so far and any NCCL traces. Not the .tmp files of unfinished saves. Only a
+# stage that succeeded is finished: run.json, and latest points at it.
 publish_outputs() {
   local rc=$? f
   for f in "$out"/*; do
@@ -73,6 +90,7 @@ publish_outputs() {
   for f in "$traces"/*; do
     [[ -e $f ]] && publish "$f" "nccl-traces.${f##*/}"
   done
+  ((rc == 0)) && { python -m protossl_rad.tools.stage_runs finish "$dest" || rc=$?; }
   exit "$rc"
 }
 trap publish_outputs EXIT
@@ -97,4 +115,4 @@ train_task() {
 }
 
 srun --kill-on-bad-exit=1 --cpu-bind=none \
-  bash -c "set -euo pipefail; $(declare -f train_task); train_task $(printf '%q ' "$out" "$@")"
+  bash -c "set -euo pipefail; $(declare -f train_task); train_task $(printf '%q ' "$out" "${args[@]}")"

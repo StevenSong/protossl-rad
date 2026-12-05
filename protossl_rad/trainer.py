@@ -219,6 +219,19 @@ def _config(args: argparse.Namespace, **kwargs) -> TrainConfig:
     )
 
 
+def learn_config(args: argparse.Namespace) -> TrainConfig:
+    # learn-prototypes-supervised's (also what stage_runs adopt checks an old export against)
+    return _config(
+        args,
+        warm_epochs=args.warm_epochs,
+        joint_epochs=args.joint_epochs,
+        joint_lr_step_epochs=args.joint_lr_step_epochs,
+        pos_weight=not args.no_pos_weight,
+        subprototype_max_cos=args.subprototype_max_cos,
+        coherence_margin=args.coherence_margin,
+    )
+
+
 def _log(output_dir: str, record: dict) -> None:
     print(json.dumps(record), flush=True)
     with open(os.path.join(output_dir, "metrics.jsonl"), "a") as f:
@@ -313,15 +326,7 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
         )
         vit_config, preprocessing = DINOV2_VITB14, DINOV2_PREPROCESSING
     val_dataset = data.split("val", preprocessing_transform(preprocessing))
-    config = _config(
-        args,
-        warm_epochs=args.warm_epochs,
-        joint_epochs=args.joint_epochs,
-        joint_lr_step_epochs=args.joint_lr_step_epochs,
-        pos_weight=not args.no_pos_weight,
-        subprototype_max_cos=args.subprototype_max_cos,
-        coherence_margin=args.coherence_margin,
-    )
+    config = learn_config(args)
     train(
         model,
         train_dataset=train_dataset,
