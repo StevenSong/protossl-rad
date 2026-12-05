@@ -6,11 +6,12 @@ jobs are done:
 Every stage output in them (protossl_export.pth, embeddings.pt, a probe's report.json) records the sha256 of what it
 read: its weights or embeddings, and its data manifest. Each recorded input must be either one of the given outputs
 (found by its sha256, wherever the stage read it from, e.g. a node-local copy) or the file still at its recorded path
-with that sha256 (the chain's starting points: third-party weights, exports of other experiments). Each data manifest
-must still have the recorded provenance.json sha256, data.csv must match it, and so must the label files of the label
-set the stage used. Checking every output's direct inputs checks the chain end to end. An adopted export (stage_runs
-adopt) records its inputs under old names; the run.json beside it is its record. Re-deriving a manifest from its
-source datasets is `protossl_rad.tools.build_data_manifest verify`. Exits non-zero if anything doesn't match.
+with that sha256 (the chain's starting points: third-party weights, exports of other experiments). An input read
+through a latest/ that has moved on since fails, as it should for a chain of latest dirs; to verify an older version,
+give the version dirs it read. Each data manifest must still have the recorded provenance.json sha256, data.csv must
+match it, and so must the label files of the label set the stage used, if any. Checking every output's direct inputs
+checks the chain end to end. Re-deriving a manifest from its source datasets is
+`protossl_rad.tools.build_data_manifest verify`. Exits non-zero if anything doesn't match.
 """
 
 import argparse
@@ -24,7 +25,6 @@ import torch
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import open_data_manifest
 from protossl_rad.datasets.cxr._manifest_labels import read_raw_labels
-from protossl_rad.tools import stage_runs
 
 EXPORT_FILE = "protossl_export.pth"
 EMBEDDINGS_FILE = "embeddings.pt"
@@ -61,8 +61,6 @@ def stage_record(path: str) -> dict:
         }
     obj = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     meta = obj["meta"]
-    if "pipeline_stage" not in meta:
-        return adopted_record(path)
     # a projection keeps its source's meta and records its own run under "projection"
     record = meta.get("projection", meta)
     return {
@@ -71,27 +69,6 @@ def stage_record(path: str) -> dict:
         "data": {k: record[k] for k in ("data_manifest", "data_manifest_sha256", "label_set", "datasets")},
         "commit": record.get("commit"),
         "slurm_job_id": record.get("slurm_job_id"),
-    }
-
-
-def adopted_record(path: str) -> dict:
-    # an export from before stage runs records its inputs under old names; stage_runs adopt checked it against the
-    # options and inputs in its run.json, which is its record
-    run = Path(path).parent / stage_runs.RECORD
-    if not run.is_file() or "adopted" not in (record := json.loads(run.read_text())):
-        raise KeyError("pipeline_stage")
-    options, inputs = record["options"], record["inputs"]
-    return {
-        "pipeline_stage": f"{options['pipeline_stage']} (adopted)",
-        "inputs": [("weights", inputs["pretrained_weights"]["path"], inputs["pretrained_weights"]["sha256"])],
-        "data": {
-            "data_manifest": options["data_manifest"],
-            "data_manifest_sha256": inputs["data_manifest"]["sha256"],
-            "label_set": options["labels"],
-            "datasets": dict(options["dataset"]),
-        },
-        "commit": record["commit"],
-        "slurm_job_id": record["slurm_job_id"],
     }
 
 
@@ -128,6 +105,8 @@ def check_data(data: dict) -> str:
             f"{manifest.root}/provenance.json has sha256 {manifest.sha256}, "
             f"the stage read {data['data_manifest_sha256']}"
         )
+    if data["label_set"] is None:  # an image-only stage (ProtoSSL MCR)
+        return "unchanged, no label set"
     entry = manifest.label_set(data["label_set"])
     for name, path in data["datasets"].items():
         read_raw_labels(entry, name, manifest_root=manifest.root, dataset_path=path)

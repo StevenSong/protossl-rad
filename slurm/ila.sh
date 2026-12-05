@@ -11,7 +11,7 @@
 # SupProto MCR export); <dataset> the downstream data, a training subset as a suffix (brax-256). <seed> is every
 # stage's --seed and the probe's --random-seed. Each stage is a stage run (protossl_rad.tools.stage_runs) in
 # PROTOSSL_RAD_SHARED_ROOT/runs/seed<seed>/<dataset>/<experiment>/<stage>/ and reads the previous stage's latest/
-# there: a stage whose latest run has the same options and inputs is skipped, otherwise it runs in node-local
+# there: a stage whose latest run has the same options, inputs and code is skipped, otherwise it runs in node-local
 # ~/protossl-rad-run/staging/<job-id>/, and every file it wrote is published, read-only, to the run dir's
 # v<N>-<job-id>/ (also when it fails); latest points there if it succeeded.
 set -euo pipefail
@@ -66,7 +66,7 @@ run_stage() { # stage, module, its output option, its other options
   res=$(python -m protossl_rad.tools.stage_runs begin "$runs/$name" "$module" "$@")
   read -r action dest <<<"$res"
   if [[ $action == skip ]]; then
-    echo "$run $name: SKIP, $dest ran with these options and inputs"
+    echo "$run $name: SKIP, $dest ran with these options, inputs and code"
     dest=
     return
   fi

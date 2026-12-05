@@ -1,7 +1,6 @@
-import argparse
 import json
 import shutil
-from dataclasses import asdict
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -476,10 +475,18 @@ def test_verify_runs(tmp_path, toy_downstream, capsys):
         verify_runs.main([str(published)])
 
 
-def run_stage(stage_dir, out, name, weights, data, *extra):
+# a code fingerprint (stage_runs.code_fingerprint's shape)
+CODE = {"protossl_rad": "1" * 40, "pyproject.toml": "2" * 40, "uv.lock": "3" * 40}
+
+
+def begin(stage_dir, options, job_id, code=CODE):
+    return stage_runs.begin(stage_dir, "protossl_rad.trainer", options, job_id, commit="abc", code=code)
+
+
+def run_stage(stage_dir, out, name, weights, data, *extra, code=CODE):
     # as slurm/ila.sh: begin, run into a staging dir, publish into the version dir, finish
     options = ["--pipeline-stage", name, "--pretrained-weights", weights, *data, *COMMON, *extra]
-    action, version = stage_runs.begin(stage_dir, "protossl_rad.trainer", options, job_id=out.name)
+    action, version = begin(stage_dir, options, out.name, code)
     if action == "skip":
         return action, version
     trainer.main([*options, "--output-dir", str(out)])
@@ -493,9 +500,9 @@ def test_stage_runs(tmp_path, toy_downstream):
     source = make_source_export(tmp_path / "source.pth")
     runs = tmp_path / "runs" / "seed0" / "toy" / "pila"
     assign_dir, project_dir = runs / "learn-prototype-assignments", runs / "project-prototypes-supervised"
-    assign = lambda job, *extra: run_stage(  # noqa: E731
+    assign = lambda job, *extra, code=CODE: run_stage(  # noqa: E731
         assign_dir, tmp_path / job, "learn-prototype-assignments", source[0], toy_downstream,
-        "--n-prototypes-per-label", "2", *extra
+        "--n-prototypes-per-label", "2", *extra, code=code
     )
     project = lambda job: run_stage(  # noqa: E731
         project_dir,
@@ -508,6 +515,7 @@ def test_stage_runs(tmp_path, toy_downstream):
     assert action == "run" and v1.name == "v1-1" and (assign_dir / "latest").resolve() == v1
     record = json.loads((v1 / "run.json").read_text())
     assert record["options"]["pipeline_stage"] == "learn-prototype-assignments" and record["slurm_job_id"] == "1"
+    assert record["commit"] == "abc" and record["code"] == CODE
     assert record["inputs"]["pretrained_weights"]["sha256"] == source[1]
     assert record["inputs"]["data_manifest"]["sha256"] == file_sha256(f"{toy_downstream[1]}/{PROVENANCE_FILE}")
     assert record["outputs"]["protossl_export.pth"] == file_sha256(v1 / "protossl_export.pth")
@@ -526,12 +534,11 @@ def test_stage_runs(tmp_path, toy_downstream):
     make_source_export(tmp_path / "source.pth", n_prototypes=10)
     assert assign("7", "--seed", "1")[0] == "run"
     # a run that never finished: no run.json, latest stays, the next begin takes the next version
-    action, failed = stage_runs.begin(project_dir, "protossl_rad.trainer", ["--pipeline-stage", "compute-embeddings",
-        "--pretrained-weights", source[0], *toy_downstream], job_id="8")  # fmt: skip
+    embed = ["--pipeline-stage", "compute-embeddings", "--pretrained-weights", source[0], *toy_downstream]
+    action, failed = begin(project_dir, embed, "8")
     assert action == "run" and (failed / stage_runs.PENDING).exists()
     assert (project_dir / "latest").resolve() == p2
-    assert stage_runs.begin(project_dir, "protossl_rad.trainer", ["--pipeline-stage", "compute-embeddings",
-        "--pretrained-weights", source[0], *toy_downstream], job_id="9")[1].name == "v4-9"  # fmt: skip
+    assert begin(project_dir, embed, "9")[1].name == "v4-9"
     with pytest.raises(ValueError, match="has no outputs"):
         stage_runs.finish(failed)
 
@@ -542,53 +549,84 @@ def test_stage_runs(tmp_path, toy_downstream):
     assert project("10")[1].name == "v5-10"
     assert verify_runs.verify(latest) == []
 
+    # the same options and inputs at other code: a new version; then skipped at that code
+    other = {**CODE, "protossl_rad": "4" * 40}
+    action, v4 = assign("11", "--seed", "1", code=other)
+    assert action == "run" and v4.name == "v4-11"
+    assert assign("12", "--seed", "1", code=other) == ("skip", v4)
+    with pytest.raises(ValueError, match="no code fingerprint"):
+        begin(assign_dir, embed, "13", code=None)
 
-def test_stage_runs_adopt(tmp_path, toy_pretrain, monkeypatch, capsys):
-    # an export from before stage runs (31564's meta names), adopted as learn-prototypes-supervised's v1
+
+def test_begin_resolved_is_begin(tmp_path, toy_downstream):
+    # a stage that isn't a protossl_rad module passes its resolved options and its inputs' records
+    source = make_source_export(tmp_path / "source.pth")
+    options = ["--pipeline-stage", "compute-embeddings", "--pretrained-weights", source[0], *toy_downstream]
+    stage_dir = tmp_path / "stage"
+    action, v1 = begin(stage_dir, options, "1")
+    (v1 / "out.txt").write_text("x")
+    stage_runs.finish(v1)
+    parsed = stage_runs.stage_options("protossl_rad.trainer", options)
+    inputs = {
+        "pretrained_weights": stage_runs.file_input(source[0]),
+        "data_manifest": stage_runs.data_manifest_input(toy_downstream[1]),
+    }
+    resolved = lambda options, job: stage_runs.begin_resolved(  # noqa: E731
+        stage_dir, "protossl_rad.trainer", options, inputs, job, "abc", CODE
+    )
+    assert resolved(parsed, "2") == ("skip", v1)
+    # its options as Python values (tuples) compare as they read back from run.json
+    assert resolved({**parsed, "dataset": [tuple(d) for d in parsed["dataset"]]}, "3") == ("skip", v1)
+    assert resolved({**parsed, "seed": 1}, "4")[0] == "run"
+
+
+def test_code_fingerprint(tmp_path):
+    # git objects at a commit: a change outside the paths keeps it, one inside changes it
+    def commit(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+        for args in [["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"]]:
+            subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+        head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], check=True, capture_output=True)
+        return stage_runs.code_fingerprint(tmp_path, head.stdout.decode().strip(), ("pkg", "uv.lock"))
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    first = commit({"pkg/a.py": "a = 1\n", "uv.lock": "x\n", "README.md": "x\n"})
+    assert set(first) == {"pkg", "uv.lock"}
+    assert commit({"README.md": "y\n"}) == first
+    assert commit({"pkg/a.py": "a = 2\n"}) != first
+    with pytest.raises(subprocess.CalledProcessError):
+        stage_runs.code_fingerprint(tmp_path, "HEAD", ("missing",))
+    # this repo's, as begin takes it
+    assert set(stage_runs.code_fingerprint(stage_runs.REPO, "HEAD", stage_runs.CODE_PATHS)) == set(stage_runs.CODE_PATHS)
+    assert stage_runs.REPO / "protossl_rad" / "tools" / "stage_runs.py" == Path(stage_runs.__file__).resolve()
+
+
+def test_verify_runs_without_a_label_set(tmp_path, toy_pretrain, capsys):
+    # an image-only stage's export (ProtoSSL MCR) records label_set None: the manifest is checked, no label files
     weights = tmp_path / "dinov2.pth"
     weights.write_bytes(b"weights")
-    options = ["--pipeline-stage", "learn-prototypes-supervised", "--pretrained-weights", str(weights), *toy_pretrain]
-    parsed = stage_runs.stage_options("protossl_rad.trainer", options)
-    manifest = trainer.open_data_manifest(toy_pretrain[1])
-    old_meta = {
-        "label_set": "/somewhere/label-sets/mcr-v1",
-        "label_set_images_sha256": manifest.image_set_sha256,
-        "pretrained": str(weights),
-        "pretrained_sha256": file_sha256(str(weights)),
-        "commit": "1fdefa9",
-        "objective": "supproto",
-        "label_names": LABELS,
-        "n_prototypes_per_label": trainer.SUPPROTO_PROTOTYPES_PER_LABEL,
-        "pushed": False,
-        "train_config": asdict(trainer.learn_config(argparse.Namespace(**parsed))),
+    manifest = toy_pretrain[1]
+    meta = {
+        "pipeline_stage": "learn-prototypes",
+        "pretrained_weights": str(weights),
+        "pretrained_weights_sha256": file_sha256(str(weights)),
+        "data_manifest": manifest,
+        "data_manifest_sha256": file_sha256(f"{manifest}/{PROVENANCE_FILE}"),
+        "label_set": None,
+        "datasets": {PRETRAIN: toy_pretrain[-1]},
     }
-    old = tmp_path / "old"
-    old.mkdir()
-    export, _ = make_source_export(old / "protossl_export_prepush.pth", meta=old_meta)
-    (old / "metrics.jsonl").write_text("{}\n")
-    stage_dir = tmp_path / "runs" / "seed0" / "pretrain" / "supproto-mcr" / "learn-prototypes-supervised"
-    files = [(export, "protossl_export.pth"), (str(old / "metrics.jsonl"), "metrics.jsonl")]
-
-    for bad, match in [
-        ({"train_config": {**old_meta["train_config"], "joint_epochs": 1}}, "train config"),
-        ({"pushed": True}, "projected"),
-        ({"label_set_images_sha256": "0" * 64}, "image set"),
-        ({"pretrained_sha256": "0" * 64}, "weights sha256"),
-    ]:
-        make_source_export(tmp_path / "bad.pth", meta={**old_meta, **bad})
-        with pytest.raises(ValueError, match=match):
-            stage_runs.adopt(stage_dir, "protossl_rad.trainer", options, "31564", [(str(tmp_path / "bad.pth"),
-                "protossl_export.pth")])  # fmt: skip
-    record = stage_runs.adopt(stage_dir, "protossl_rad.trainer", options, "31564", files)
-    version = stage_dir / "v1-31564"
-    assert (stage_dir / "latest").resolve() == version and record["commit"] == "1fdefa9"
-    assert record["adopted"]["from"]["protossl_export.pth"] == export
-    assert file_sha256(version / "protossl_export.pth") == file_sha256(export)
-    with pytest.raises(FileExistsError):
-        stage_runs.adopt(stage_dir, "protossl_rad.trainer", options, "31564", files)
-    # the same options then skip it
-    assert stage_runs.begin(stage_dir, "protossl_rad.trainer", options, job_id="2") == ("skip", version)
-    # verify_runs reads the adopted export's run.json
+    (tmp_path / "run").mkdir()
+    export, _ = make_source_export(tmp_path / "run" / "protossl_export.pth", meta=meta)
     capsys.readouterr()
-    assert verify_runs.verify([str(stage_dir / "latest")]) == []
-    assert "learn-prototypes-supervised (adopted), commit 1fdefa9, job 31564" in capsys.readouterr().out
+    assert verify_runs.verify([export]) == []
+    assert "unchanged, no label set" in capsys.readouterr().out
+    # its label files aren't read, its data.csv is
+    labels = Path(manifest) / "sources" / PRETRAIN / "labels.csv"
+    labels.write_text(labels.read_text() + "\n")
+    assert verify_runs.verify([export]) == []
+    data = Path(manifest) / DATA_FILE
+    data.write_bytes(data.read_bytes() + b"\n")
+    problems = verify_runs.verify([export])
+    assert len(problems) == 1 and "doesn't match the checksum" in problems[0]

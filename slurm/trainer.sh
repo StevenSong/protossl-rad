@@ -12,8 +12,8 @@
 # project-prototypes-supervised runs the same way on fewer GPUs if wanted; the other stages take 1 GPU, 1 task
 # (--gres=gpu:1). One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole
 # nodes) of dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. The stage's run dir is
-# PROTOSSL_RAD_SHARED_ROOT/runs/seed<seed>/<dataset>/<experiment>/<stage>/: if its latest run has the same options
-# and inputs, the job only prints SKIP. Otherwise the stage runs in node-local ~/protossl-rad-run/staging/<job-id>/
+# PROTOSSL_RAD_SHARED_ROOT/runs/seed<seed>/<dataset>/<experiment>/<stage>/: if its latest run has the same options,
+# inputs and code, the job only prints SKIP. Otherwise the stage runs in node-local ~/protossl-rad-run/staging/<job-id>/
 # (--output-dir, set here; <seed> is its --seed). When it ends, every file it wrote (and on a collective timeout,
 # every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published, read-only, to the run
 # dir's v<N>-<job-id>/, and if it succeeded, latest points there.
@@ -47,7 +47,7 @@ res=$(python -m protossl_rad.tools.stage_runs begin "$shared/runs/seed$seed/$run
   "${args[@]}")
 read -r action dest <<<"$res"
 if [[ $action == skip ]]; then
-  echo "$stage: SKIP, $dest ran with these options and inputs"
+  echo "$stage: SKIP, $dest ran with these options, inputs and code"
   exit 0
 fi
 out=$root/staging/$SLURM_JOB_ID/$stage

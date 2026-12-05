@@ -54,10 +54,7 @@ ProtoViT's 5 + 10. The joint lr steps x0.1 halfway, after 17 joint epochs. Each 
 crop: 518 px, scale 0.5-1, RAD-DINO's CXR augmentation. The cross entropy weights each label's positives by
 n_neg / n_pos.
 
-`experiments/supproto-mcr.sh` runs both stages on one node's 4 GPUs, as stage runs of `pretrain/supproto-mcr` at seed
-0. Its learn-prototypes-supervised run is job 31564's export (trained at 1fdefa9, before the stage names and data
-manifests), copied in once by `experiments/adopt-supproto-mcr.sh` after checking that it was trained with the same
-options, so only the projection runs.
+`experiments/supproto-mcr.sh` runs both stages on one node's 4 GPUs, as stage runs of `pretrain/supproto-mcr` at seed 0.
 
 Upstream, `metrics.jsonl` has loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR +
 ReXGradient val) after every epoch and after the projection. `projection.pt` records the image and patches each
@@ -125,25 +122,30 @@ As ProtoSSL's ECG archive, each stage's outputs live under
         latest -> v<N>-<job-id>   the last run that finished
 
 `<dataset>` is `pretrain` (the pretraining manifest) or a downstream dataset, a training subset as a suffix
-(`brax-256`); `<experiment>` e.g. `supproto-mcr`, `protossl-mcr-pila`. `slurm/trainer.sh <dataset>/<experiment>
-<seed> ...` and `slurm/ila.sh` run each stage through `protossl_rad.tools.stage_runs`. A stage whose latest run has the
-same options (parsed, defaults filled in) and whose inputs (weights or embeddings, the manifest's provenance.json)
-still have the recorded sha256 only prints SKIP, at any commit: an experiment script can be submitted again, and only
-what changed runs. Otherwise the stage runs in node-local `~/protossl-rad-run/staging/<job-id>/`, and everything it
+(`brax-256`); `<experiment>` e.g. `supproto-mcr`, `protossl-mcr-pila`. `slurm/trainer.sh <dataset>/<experiment> <seed>
+...` and `slurm/ila.sh` run each stage through `protossl_rad.tools.stage_runs`. A stage only prints SKIP when its latest
+run has the same options (parsed, defaults filled in), its inputs (weights or embeddings, the manifest's
+provenance.json) still have the recorded sha256, and the code is the same: the git objects of `protossl_rad/`,
+`pyproject.toml` and `uv.lock` at the job's commit. So an experiment script can be submitted again, and only what
+changed runs; a change to the package or its locked dependencies runs every stage again, one to docs, experiments or
+slurm scripts doesn't. Otherwise the stage runs in node-local `~/protossl-rad-run/staging/<job-id>/`, and everything it
 writes is published, read-only, to the next version `v<N+1>-<job-id>/`, also when it fails. Only a run that succeeds
-gets `run.json` (options, inputs and outputs with sha256, commit, job) and moves `latest`. Later stages read
-`latest/`, so when a stage runs again, every stage after it runs again too on the next submission. Outputs of the
-layout before stage runs (`train/<job-id>/`) and the label sets the data manifests replaced are in `archive/`.
+gets `run.json` (options, inputs and outputs with sha256, commit, code, job) and moves `latest`. Later stages read
+`latest/`, so when a stage runs again, every stage after it runs again too on the next submission. Outputs of the layout
+before stage runs (`train/<job-id>/`) and the label sets the data manifests replaced are in `archive/`. Stages of other
+repos (dinov2-protossl's ProtoSSL MCR) use the same records through `stage_runs.begin_resolved`, with their own options
+and code fingerprint, under their own root.
 
 ### Verifying runs
 
 Inputs are given by path; each stage records what it read, with sha256, in its outputs (an export's `meta`,
 `embeddings.pt`'s `meta`, a probe's `report.json`). `python -m protossl_rad.tools.verify_runs <run dirs>` then checks
-every output in them: each recorded input must be one of the given outputs (found by sha256, also when the stage read
-a node-local copy) or still at its path with that sha256 (the chain's starting points), and each data manifest must
-still have the recorded provenance.json sha256, with data.csv and the used label set's files matching it. Checking
-every output's direct inputs checks the chain end to end. An adopted export (`stage_runs adopt`) records its inputs
-under old names; its `run.json` is its record. It needs no GPU and runs as a job or in the dev container.
+every output in them: each recorded input must be one of the given outputs (found by sha256, also when the stage read a
+node-local copy) or still at its path with that sha256 (the chain's starting points), and each data manifest must still
+have the recorded provenance.json sha256, with data.csv and the used label set's files (if any) matching it. Checking
+every output's direct inputs checks the chain end to end. An input read through a `latest/` that has moved on since
+fails; to verify an older version, give the version dirs it read too. It needs no GPU and runs as a job or in the dev
+container.
 
 `slurm/submit.sh [sbatch options...] -- <command>` runs a command at the current pushed commit, from a clean clone
 with its own env under `~/protossl-rad-run/commits/<sha>/` (`PROTOSSL_RAD_RUN_ROOT`). Logs are copied to
