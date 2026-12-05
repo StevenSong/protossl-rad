@@ -351,7 +351,7 @@ def test_manifest_dataset_checks_label_files(manifest):
 
 def test_manifest_dataset_needs_labels_for_every_image(tmp_path):
     root = tmp_path / "m"
-    sha = write_manifest(root, MIMIC)
+    write_manifest(root, MIMIC)
     raw = dict(RAW["mimic-cxr"])
     del raw["p2_s1"]  # the val image's study, missing for the train split too: a set covers all images
     rel = "sources/mimic-cxr/labels.csv"

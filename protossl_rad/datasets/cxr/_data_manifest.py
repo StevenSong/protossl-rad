@@ -16,6 +16,7 @@ reads and encodes them, by the reader and encoding the label set names.
 """
 
 import hashlib
+import io
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -119,7 +120,7 @@ def data_table_bytes(table: pd.DataFrame) -> bytes:
     return table_bytes(table)
 
 
-def read_data_table(path: str | Path) -> pd.DataFrame:
+def read_data_table(path: str | Path | io.BytesIO) -> pd.DataFrame:
     table = pd.read_csv(path, dtype=str, keep_default_na=False)
     if list(table.columns) != DATA_COLUMNS:
         raise ValueError(f"{path} has columns {list(table.columns)}, expected {DATA_COLUMNS}")
