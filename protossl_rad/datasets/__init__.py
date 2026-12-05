@@ -9,4 +9,4 @@ from ._image_cache import (
     get_cache_root,
     load_cached_images,
 )
-from ._utils import load_cached_metadata, metadata_build_disabled, read_image_sizes, validate_label_subset
+from ._utils import file_sha256, load_cached_metadata, metadata_build_disabled, read_image_sizes, validate_label_subset

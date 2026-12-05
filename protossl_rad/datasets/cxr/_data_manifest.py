@@ -1,16 +1,18 @@
 """
-A data manifest is the single point of truth for a run's data: which images, their patients, studies, splits,
-nested training subsets and label targets. Runs read only the manifest and the image files, never the source datasets'
-metadata, so the same manifest gives the same data whatever the code or library versions. It is a never-modified
+A data manifest is the single point of truth for a run's data: which images, their patients, studies, splits and
+nested training subsets, and which files hold their labels. Runs read only the manifest, the label files of the label
+set they use (if any) and the image files, never the rest of the source datasets' metadata. It is a never-modified
 directory, built and verified by `protossl_rad.tools.build_data_manifest` (see docs/data-manifests.md):
 
-    <root>/data.csv         one row per image: DATA_COLUMNS, then one int column per label (the targets), sorted by
-                            dataset and image_id
+    <root>/data.csv         one row per image (DATA_COLUMNS), sorted by dataset and image_id
     <root>/sources/...      inputs that aren't part of a source dataset release (e.g. a report label export); release
                             files are never copied, provenance records their sha256
-    <root>/provenance.json  role, label names, rules, inputs, code version, counts, checksums of every other file
+    <root>/provenance.json  role, label sets (`_manifest_labels`), rules, inputs, code version, counts, checksums of
+                            every other file
 
-A run pins the sha256 of data.csv (`open_data_manifest`) and records it in its outputs.
+A run pins the sha256 of provenance.json (`open_data_manifest`), which holds the checksum of every file the manifest
+refers to, and checks the files it reads. Labels stay raw (as their source codes them): the code at the run's commit
+reads and encodes them, by the reader and encoding the label set names.
 """
 
 import hashlib
@@ -23,9 +25,10 @@ import pandas as pd
 import torch
 from torch.utils.data import ConcatDataset
 
-from ...defines import SPLIT_T, UNKNOWN_LABEL
-from .._utils import validate_label_subset
+from ...defines import SPLIT_T
+from .._utils import file_sha256, validate_label_subset
 from ._base_cxr_dataset import BaseCXRDataset, with_ids
+from ._manifest_labels import label_set_id, read_label_set, validate_label_set
 
 DATA_MANIFEST_FORMAT = "protossl-rad-data-manifest-v1"
 DATA_FILE = "data.csv"
@@ -50,7 +53,6 @@ DATA_COLUMNS = [
 INT_COLUMNS = ["width", "height"]
 SPLITS = ("train", "val", "test")
 VIEWS = ("frontal", "lateral", "other")
-LABEL_VALUES = (0, 1, UNKNOWN_LABEL)
 # the label set images.csv of protossl-rad before data manifests (mcr-v1): a manifest's image identity is the sha256
 # of these columns in that file's format, so runs on another manifest of the same images can be checked against it
 IMAGE_SET_COLUMNS = ["dataset", "image_id", "study_id", "split"]
@@ -69,14 +71,6 @@ def role_datasets(role: str) -> list[str]:
     raise ValueError(f"unknown data manifest role {role}, expected pretrain or downstream")
 
 
-def file_sha256(path: str | Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 24), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def table_bytes(df: pd.DataFrame) -> bytes:
     # the csv bytes written and checksummed, so a re-derived table compares byte for byte
     return df.to_csv(index=False, lineterminator="\n").encode()
@@ -87,11 +81,10 @@ def image_set_sha256(table: pd.DataFrame) -> str:
     return hashlib.sha256(table_bytes(images)).hexdigest()
 
 
-def validate_table(table: pd.DataFrame, label_names: Sequence[str]) -> None:
+def validate_table(table: pd.DataFrame) -> None:
     # a typed data table (`data_table_bytes` / `read_data_table`): its columns, order, ids and values
-    columns = DATA_COLUMNS + list(label_names)
-    if list(table.columns) != columns:
-        raise ValueError(f"data table has columns {list(table.columns)}, expected {columns}")
+    if list(table.columns) != DATA_COLUMNS:
+        raise ValueError(f"data table has columns {list(table.columns)}, expected {DATA_COLUMNS}")
     for c in DATA_COLUMNS:
         if c not in INT_COLUMNS + ["train_subset", "view_raw"] and (table[c].isna() | (table[c] == "")).any():
             raise ValueError(f"data table has blank {c} values")
@@ -110,52 +103,53 @@ def validate_table(table: pd.DataFrame, label_names: Sequence[str]) -> None:
         raise ValueError("data table has a train_subset outside the train split")
     if (subset.dropna() <= 0).any():
         raise ValueError("data table has non-positive train_subset sizes")
-    for label in label_names:
-        if not set(table[label]) <= set(LABEL_VALUES):
-            raise ValueError(f"data table label {label} has values {sorted(set(table[label]) - set(LABEL_VALUES))}")
 
 
-def data_table_bytes(table: pd.DataFrame, label_names: Sequence[str]) -> bytes:
+def data_table_bytes(table: pd.DataFrame) -> bytes:
     """
-    the canonical data.csv bytes of a table: DATA_COLUMNS then the labels, sorted by dataset and image_id
-    :param table: one row per image, str id columns, int width / height / labels, train_subset int or missing
+    the canonical data.csv bytes of a table: DATA_COLUMNS, sorted by dataset and image_id
+    :param table: one row per image, str id columns, int width / height, train_subset int or missing
     """
-    table = table[DATA_COLUMNS + list(label_names)].copy()
-    table[INT_COLUMNS + list(label_names)] = table[INT_COLUMNS + list(label_names)].astype(int)
+    table = table[DATA_COLUMNS].copy()
+    table[INT_COLUMNS] = table[INT_COLUMNS].astype(int)
     table["train_subset"] = table["train_subset"].astype("Int64")
     table["view_raw"] = table["view_raw"].fillna("")
     table = table.sort_values(["dataset", "image_id"]).reset_index(drop=True)
-    validate_table(table, label_names)
+    validate_table(table)
     return table_bytes(table)
 
 
-def read_data_table(path: str | Path, label_names: Sequence[str]) -> pd.DataFrame:
+def read_data_table(path: str | Path) -> pd.DataFrame:
     table = pd.read_csv(path, dtype=str, keep_default_na=False)
-    if list(table.columns) != DATA_COLUMNS + list(label_names):
-        raise ValueError(f"{path} has columns {list(table.columns)}, expected {DATA_COLUMNS + list(label_names)}")
-    table[INT_COLUMNS + list(label_names)] = table[INT_COLUMNS + list(label_names)].astype(int)
+    if list(table.columns) != DATA_COLUMNS:
+        raise ValueError(f"{path} has columns {list(table.columns)}, expected {DATA_COLUMNS}")
+    table[INT_COLUMNS] = table[INT_COLUMNS].astype(int)
     subset = table["train_subset"]
     table["train_subset"] = pd.to_numeric(subset.where(subset != "")).astype("Int64")
-    validate_table(table, label_names)
+    validate_table(table)
     return table
 
 
-def read_provenance(root: str | Path) -> dict:
-    with open(Path(root) / PROVENANCE_FILE) as f:
-        provenance = json.load(f)
+def parse_provenance(data: bytes, root: str | Path) -> dict:
+    provenance = json.loads(data)
     if provenance.get("format") != DATA_MANIFEST_FORMAT:
         raise ValueError(f"{root} is not a {DATA_MANIFEST_FORMAT} data manifest (format {provenance.get('format')})")
     return provenance
 
 
+def read_provenance(root: str | Path) -> dict:
+    # unpinned, for inspecting and verifying a manifest; runs use `open_data_manifest`
+    return parse_provenance((Path(root) / PROVENANCE_FILE).read_bytes(), root)
+
+
 @dataclass(frozen=True, eq=False)
 class DataManifest:
     root: str
-    sha256: str  # of data.csv, what runs pin and record
+    sha256: str  # of provenance.json, what runs pin and record
     role: str  # pretrain or downstream
-    label_names: list[str]
     datasets: list[str]  # the datasets it lists, sorted
     image_set_sha256: str  # its images' identity (IMAGE_SET_COLUMNS)
+    label_sets: dict[str, dict] = field(repr=False)  # name -> entry, see `_manifest_labels`
     provenance: dict = field(repr=False)
     table: pd.DataFrame = field(repr=False)  # data.csv, typed. callers must not modify it
 
@@ -163,24 +157,34 @@ class DataManifest:
     def train_subset_sizes(self) -> list[int]:
         return sorted(int(n) for n in self.table["train_subset"].dropna().unique())
 
+    def label_set(self, name: str) -> dict:
+        if name not in self.label_sets:
+            raise ValueError(f"{self.root} has no label set {name}, it has {sorted(self.label_sets)}")
+        return self.label_sets[name]
+
+    def label_set_id(self, name: str) -> str:
+        # the label set's identity (its files, reader, encoding, labels), for checking that stages use the same one
+        return label_set_id(self.label_set(name))
+
 
 def open_data_manifest(root: str, sha256: str) -> DataManifest:
     """
+    checks data.csv, not the label files: a dataset checks those of the label set it reads (`ManifestCXRDataset`)
     :param root: full path to the data manifest directory
-    :param sha256: the checksum of its data.csv, as recorded by the run's config
+    :param sha256: the checksum of its provenance.json, as recorded by the run's config
     """
     if not sha256:
-        raise ValueError("a data manifest is opened by its data.csv sha256")
-    provenance = read_provenance(root)
-    data_file = Path(root) / DATA_FILE
-    actual = file_sha256(data_file)
-    if actual != provenance["files"][DATA_FILE]:
-        raise ValueError(f"{data_file} doesn't match the checksum in its provenance")
+        raise ValueError("a data manifest is opened by its provenance.json sha256")
+    data = (Path(root) / PROVENANCE_FILE).read_bytes()
+    actual = hashlib.sha256(data).hexdigest()
     if actual != sha256:
-        raise ValueError(f"{data_file} has sha256 {actual}, expected {sha256}")
+        raise ValueError(f"{root}/{PROVENANCE_FILE} has sha256 {actual}, expected {sha256}")
+    provenance = parse_provenance(data, root)
+    data_file = Path(root) / DATA_FILE
+    if file_sha256(data_file) != provenance["files"][DATA_FILE]:
+        raise ValueError(f"{data_file} doesn't match the checksum in its provenance")
     role = provenance["role"]
-    label_names = list(provenance["label_names"])
-    table = read_data_table(data_file, label_names)
+    table = read_data_table(data_file)
     datasets = sorted(set(table["dataset"]))
     if datasets != sorted(provenance["datasets"]):
         raise ValueError(f"{data_file} lists {datasets}, its provenance {sorted(provenance['datasets'])}")
@@ -190,13 +194,16 @@ def open_data_manifest(root: str, sha256: str) -> DataManifest:
     image_set = image_set_sha256(table)
     if image_set != provenance["image_set_sha256"]:
         raise ValueError(f"{root}'s image set doesn't match the image_set_sha256 in its provenance")
+    label_sets = provenance["label_sets"]
+    for name, entry in label_sets.items():
+        validate_label_set(name, entry, datasets)
     return DataManifest(
         root=str(root),
         sha256=actual,
         role=role,
-        label_names=label_names,
         datasets=datasets,
         image_set_sha256=image_set,
+        label_sets=label_sets,
         provenance=provenance,
         table=table,
     )
@@ -204,8 +211,9 @@ def open_data_manifest(root: str, sha256: str) -> DataManifest:
 
 class ManifestCXRDataset(BaseCXRDataset):
     """
-    one dataset's images of one split of a data manifest, with the manifest's labels (`labels` / `label_names`, None
-    if it has none). nothing is filtered or derived from the source dataset: its root only locates the image files
+    one dataset's images of one split of a data manifest, with the targets of one of its label sets (`labels` /
+    `label_names`) or none. nothing is filtered from the source dataset: its root locates the image files and the label
+    files that are part of its release
     """
 
     def __init__(
@@ -220,6 +228,7 @@ class ManifestCXRDataset(BaseCXRDataset):
         use_cache: bool = True,
         build_cache: bool = False,
         train_subset: int | None = None,
+        label_set: str | None = None,
         label_subset: Sequence[str] | None = None,
     ):
         """
@@ -227,7 +236,9 @@ class ManifestCXRDataset(BaseCXRDataset):
         :param dataset_path: full path to the root of that source dataset
         :param train_subset: optional size of a nested training subset (one of `manifest.train_subset_sizes`), train
             split only
-        :param label_subset: optional subset of the manifest's labels to keep, in this order
+        :param label_set: optional name of one of the manifest's label sets: its files for this dataset are checked,
+            read and encoded into the targets. None reads no labels (`labels` and `label_names` are None)
+        :param label_subset: optional subset of the label set's labels to keep, in this order
         """
         if name not in manifest.datasets:
             raise ValueError(f"{manifest.root} lists no {name} images, it has {manifest.datasets}")
@@ -244,10 +255,24 @@ class ManifestCXRDataset(BaseCXRDataset):
                 raise ValueError(f"train_subset must be one of {manifest.train_subset_sizes}, got {train_subset}")
             mask &= (rows["train_subset"] <= train_subset).fillna(False).astype(bool)
         df = rows[mask].reset_index(drop=True)
-        label_names = list(label_subset) if label_subset is not None else list(manifest.label_names)
-        validate_label_subset(label_names, manifest.label_names)
-        self.label_names = label_names or None
-        self.labels = torch.tensor(df[label_names].to_numpy(dtype=int), dtype=torch.long) if label_names else None
+        self.label_names = None
+        self.labels = None
+        if label_set is not None:
+            entry = manifest.label_set(label_set)
+            label_names = list(label_subset) if label_subset is not None else list(entry["label_names"])
+            validate_label_subset(label_names, entry["label_names"])
+            # every image of the dataset, not only this split's: a label set covers all of the manifest's images
+            targets = read_label_set(entry, name, manifest_root=manifest.root, dataset_path=dataset_path)
+            missing = ~rows[entry["key"]].isin(targets.index)
+            if missing.any():
+                raise ValueError(
+                    f"label set {label_set} has no labels for {int(missing.sum())} {name} images of {manifest.root}, "
+                    f"e.g. {list(rows.loc[missing, 'image_id'][:5])}"
+                )
+            self.label_names = label_names
+            self.labels = torch.tensor(targets.loc[df[entry["key"]], label_names].to_numpy(), dtype=torch.long)
+        elif label_subset is not None:
+            raise ValueError("label_subset needs a label_set")
         self._load(
             df=df,
             dataset_path=dataset_path,
@@ -269,7 +294,7 @@ def make_manifest_dataset(
     """
     :param dataset_paths: dataset name -> full path to the root of that source dataset, exactly the manifest's
         datasets; the parts of the returned dataset are in this order
-    :param kwargs: `ManifestCXRDataset`'s (transform, train_subset, label_subset, cache options)
+    :param kwargs: `ManifestCXRDataset`'s (transform, train_subset, label_set, label_subset, cache options)
     """
     if sorted(dataset_paths) != manifest.datasets:
         raise ValueError(f"{manifest.root} lists {manifest.datasets}, got dataset paths for {sorted(dataset_paths)}")

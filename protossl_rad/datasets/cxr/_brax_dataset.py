@@ -65,6 +65,21 @@ def stratified_patient_splits(df: pd.DataFrame) -> pd.Series:
     return pd.concat([out, pd.Series(others.map(patient_split).to_numpy(), index=others.to_numpy())])
 
 
+def _image_ids(png_path: pd.Series) -> pd.Series:
+    # images/id_<patient>/Study_<uid>/Series_<uid>/image-<uid>.png -> image-<uid>
+    return png_path.str.removesuffix(".png").str.split("/").str[4]
+
+
+def read_brax_labels(path: str) -> pd.DataFrame:
+    """
+    the spreadsheet's raw labels, a data manifest label set reader (`_manifest_labels`)
+    :param path: full path to the release's METADATA_FILE
+    :returns: one row per image (image_id index), `CHEXBERT_LABELS` columns: 1 / 0 / -1 uncertain / NaN not mentioned
+    """
+    raw = pd.read_csv(path, index_col=0, dtype={"PngPath": str})
+    return raw[CHEXBERT_LABELS].astype(float).set_axis(_image_ids(raw["PngPath"]).rename("image_id"))
+
+
 def get_brax_metadata(dataset_path: str) -> pd.DataFrame:
     """
     one row per image: the `BaseCXRDataset` columns, age (int, "85 or more" -> 85), sex and one int column per label

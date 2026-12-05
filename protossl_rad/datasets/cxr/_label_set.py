@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._data_manifest import file_sha256
+from .._utils import file_sha256
 
 LABEL_SET_FORMAT = "protossl-rad-label-set-v1"
 IMAGES_FILE = "images.csv"

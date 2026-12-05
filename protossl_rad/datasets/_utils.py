@@ -1,5 +1,6 @@
 import hashlib
 import os
+from pathlib import Path
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from multiprocessing.pool import ThreadPool
@@ -59,6 +60,14 @@ def load_cached_metadata(
         os.replace(tmp, cache_file)
     # always read back from disk so a fresh build and a cache hit give identical frames
     return pd.read_csv(cache_file, dtype=str, keep_default_na=False)
+
+
+def file_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 24), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _read_image_size(path: str) -> tuple[int, int]:
