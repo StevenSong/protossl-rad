@@ -116,6 +116,12 @@ uv, pinned in `pyproject.toml` / `uv.lock` (`envs/install-uv.sh` installs the pi
 
 ## Jobs
 
+Cluster runs are submitted by the scripts in `experiments/`, one per experiment, run from a host with the Slurm
+client: `experiments/<name>.sh` submits the experiment's jobs (with their dependencies) and prints their ids. Each
+script states the experiment at its top and sets every input it uses: full dataset paths, and exports and data
+manifests with their sha256. A script whose inputs don't exist yet refuses to submit until its pins are set. Commit
+and push a script before running it, so the jobs run the commit that records it.
+
 `slurm/submit.sh [sbatch options...] -- <command>` runs a command at the current pushed commit, from a clean clone
 with its own env under `~/protossl-rad-run/commits/<sha>/` (`PROTOSSL_RAD_RUN_ROOT`). Logs are copied to
 `/shared/gpudata/songs1/protossl-rad-shared/logs/` (`PROTOSSL_RAD_SHARED_ROOT`). In the dev container, GPU work

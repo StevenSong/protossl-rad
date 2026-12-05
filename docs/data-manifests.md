@@ -163,20 +163,9 @@ and raw uncertain labels per label and split.
    checksums of every file
 5. makes the files read-only and publishes the directory with a single rename
 
-It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
-the recorded commit is the code that ran:
-
-    slurm/submit.sh --cpus-per-task=16 -- python -m protossl_rad.tools.build_data_manifest build --recipe pretrain \
-        --out /shared/gpudata/songs1/protossl-rad-shared/data-manifests/mcr-v2 \
-        --dataset chexpertplus /opt/gpudata/cxr/chexpertplus \
-        --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr \
-        --dataset rexgradient /opt/gpudata/cxr/rexgradient \
-        --report-labels chexpertplus /shared/gpudata/songs1/labrag-shared/labels/chexpertplus \
-        --report-labels mimic-cxr /shared/gpudata/songs1/labrag-shared/labels/mimic \
-        --report-labels rexgradient /shared/gpudata/songs1/labrag-shared/labels/rexgradient
-    slurm/submit.sh --cpus-per-task=16 -- python -m protossl_rad.tools.build_data_manifest build --recipe brax \
-        --out /shared/gpudata/songs1/protossl-rad-shared/data-manifests/brax-v1 \
-        --dataset brax /opt/gpudata/cxr/brax
+It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
+so the recorded commit is the code that ran: `experiments/build-data-manifests.sh` builds mcr-v2 and brax-v1, each
+followed by a verify job.
 
 The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), which exists on nvl03. It prints `provenance.json`'s sha256, which is what runs pin.
