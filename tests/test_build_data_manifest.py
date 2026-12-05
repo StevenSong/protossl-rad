@@ -12,7 +12,7 @@ from test_report_labels import ToyDataset, export, toy_pretrain  # noqa: F401 (f
 
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import CHEXBERT_LABELS, ManifestCXRDataset, open_data_manifest
-from protossl_rad.datasets.cxr import _brax_dataset, _data_manifest
+from protossl_rad.datasets.cxr import _brax_dataset
 from protossl_rad.tools import build_data_manifest as tool
 
 CM = CHEXBERT_LABELS.index("Cardiomegaly")
@@ -26,15 +26,8 @@ def pin(root) -> str:
     return hashlib.sha256((root / "provenance.json").read_bytes()).hexdigest()
 
 
-@pytest.fixture
-def toy_role(toy_pretrain, monkeypatch):  # noqa: F811
-    # the toy dataset may be listed by a pretrain manifest
-    monkeypatch.setattr(_data_manifest, "PRETRAIN_DATASETS", [*_data_manifest.PRETRAIN_DATASETS, "toy"])
-    return toy_pretrain
-
-
-def test_pretrain_build_open_verify(toy_role, tmp_path, capsys, monkeypatch):
-    dataset_paths, export_dir = toy_role
+def test_pretrain_build_open_verify(toy_pretrain, tmp_path, capsys, monkeypatch):  # noqa: F811
+    dataset_paths, export_dir = toy_pretrain
     out = tmp_path / "data-manifests" / "toy-v1"
     tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths)
     files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
@@ -87,13 +80,13 @@ def test_pretrain_build_open_verify(toy_role, tmp_path, capsys, monkeypatch):
     assert "release files differ" in capsys.readouterr().out
 
 
-def test_pretrain_needs_report_labels_for_every_dataset(toy_role, tmp_path):
-    dataset_paths, _ = toy_role
+def test_pretrain_needs_report_labels_for_every_dataset(toy_pretrain, tmp_path):  # noqa: F811
+    dataset_paths, _ = toy_pretrain
     with pytest.raises(SystemExit, match="--report-labels must name every"):
         tool.build(build_args(tmp_path / "m", "pretrain"), dataset_paths)
 
 
-def test_recipes_check_their_datasets(toy_role, tmp_path):
+def test_recipes_check_their_datasets(toy_pretrain, tmp_path):  # noqa: F811
     with pytest.raises(SystemExit, match="takes pretraining datasets"):
         tool.build(build_args(tmp_path / "a", "pretrain", [["brax", "/l"]]), {"brax": "/b"})
     with pytest.raises(SystemExit, match="takes --dataset brax only"):
@@ -166,8 +159,8 @@ def test_brax_subsets_must_nest(brax_root, tmp_path, monkeypatch):  # noqa: F811
         tool.build(build_args(tmp_path / "m", "brax"), {"brax": brax_root})
 
 
-def test_build_checks_label_coverage(toy_role, tmp_path, monkeypatch):
-    dataset_paths, export_dir = toy_role
+def test_build_checks_label_coverage(toy_pretrain, tmp_path, monkeypatch):  # noqa: F811
+    dataset_paths, export_dir = toy_pretrain
     real = tool.PretrainRecipe.derive
 
     def with_unlabelled_image(self, paths, root):
@@ -181,9 +174,9 @@ def test_build_checks_label_coverage(toy_role, tmp_path, monkeypatch):
     assert not (tmp_path / "m").exists()
 
 
-def test_provenance_is_json_stable(toy_role, tmp_path):
+def test_provenance_is_json_stable(toy_pretrain, tmp_path):  # noqa: F811
     # verify compares re-derived values with the JSON ones: they must survive a round trip unchanged
-    dataset_paths, export_dir = toy_role
+    dataset_paths, export_dir = toy_pretrain
     out = tmp_path / "m"
     tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths)
     provenance = json.loads((out / "provenance.json").read_text())

@@ -5,7 +5,9 @@
 # slurm/submit.sh:
 #
 #   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <exp-name> <export> <export sha256> \
-#     --dataset <downstream dataset> <its root> [other trainer options, e.g. --n-prototypes-per-label 14]
+#     --data-manifest <downstream data manifest> --data-manifest-sha256 <its provenance.json sha256> \
+#     --labels <label set> --dataset <downstream dataset> <its root> \
+#     [other trainer options, e.g. --train-subset 256, --n-prototypes-per-label 14]
 #
 # <exp-name> names the experiment (as ProtoSSL's: pila from a ProtoSSL MCR export, rila from a projected SupProto MCR
 # export). The stages run in node-local ~/protossl-rad-run/runs/<job-id>/<exp-name>/<stage>/; when the job ends, every

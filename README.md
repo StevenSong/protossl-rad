@@ -8,10 +8,10 @@ ProtoSSL on radiology images. The package `protossl_rad` holds:
 - `supproto`: SupProto (ProtoViT supervised on report labels), its training and projection
 - `downstream`: prototype assignment, embeddings and the linear probe of the downstream stages
 - `trainer`: the pipeline stages (below)
-- `tools`: image caching, cache checks, label sets, linear probes, prototype usage
+- `tools`: data manifests, image caching, cache checks, linear probes, prototype usage
 
-The pretraining images and report labels come from versioned label sets on the shared storage, see
-[docs/label-sets.md](docs/label-sets.md).
+Every run's data (images, splits, training subsets, label files) comes from a versioned data manifest on the shared
+storage, see [docs/data-manifests.md](docs/data-manifests.md).
 
 Pretraining runs in the DINOv2 fork [StevenSong/dinov2-protossl](https://github.com/StevenSong/dinov2-protossl). That
 repo installs this package from GitHub at a pinned commit and exports weights in the format `protossl_rad.models` loads.
@@ -31,17 +31,19 @@ the previous stage's output through `--pretrained-weights` / `--pretrained-weigh
 | `learn-prototype-assignments` | any export's bank | `assignment.pt`, n prototypes per label from the bank |
 | `compute-embeddings` | any export | `embeddings.pt`, image-level prototype activations on train / val / test |
 
-The data is either a label set (`--label-set`, `--label-set-sha256`, plus `--dataset NAME ROOT` for each of its
-datasets: upstream, CheXbert labels) or one downstream dataset (`--dataset NAME ROOT`). A labelled bank is one
-whose prototypes belong to the data's labels: a learn-prototypes-supervised, learn-prototype-assignments or
-project-prototypes-supervised export. Starting learn-prototypes-supervised from an assigned export gives ProtoSSL's
--ft arms; training on downstream datasets (unknown labels, ProtoSSL's early-stopping schedule) is still to come. Every stage also writes
-`metrics.jsonl`, and each export's `meta` records the stage's provenance. `slurm/trainer.sh` runs one stage and
-publishes its outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
+The data is a data manifest and one of its label sets: `--data-manifest DIR --data-manifest-sha256 <its
+provenance.json sha256> --labels NAME`, plus `--dataset NAME ROOT` for each of its datasets. A pretrain manifest is
+upstream data, a downstream one downstream data. A labelled bank is one whose prototypes belong to the data's
+labels: a learn-prototypes-supervised, learn-prototype-assignments or project-prototypes-supervised export. A stage
+that starts from one checks that it was labelled on the same images, label set and subsets. Starting
+learn-prototypes-supervised from an assigned export gives ProtoSSL's -ft arms; training on downstream datasets
+(unknown labels, ProtoSSL's early-stopping schedule) is still to come. Every stage also writes `metrics.jsonl`, and
+each export's `meta` records the stage's provenance. `slurm/trainer.sh` runs one stage and publishes its outputs to
+`/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
 
 ### SupProto MCR
 
-`protossl_rad.supproto` is ProtoViT trained on a label set's binary CheXbert labels, starting from the ImageNet
+`protossl_rad.supproto` is ProtoViT trained on the pretraining manifest's binary CheXbert labels, starting from the ImageNet
 DINOv2 ViT-B/14, with the same prototype bank as ProtoSSL MCR (14 labels x 147 prototypes). learn-prototypes-supervised
 runs ProtoViT's warm and joint stages. project-prototypes-supervised then runs ProtoViT's push: one class-restricted
 projection over the training images. ProtoViT's slots and last-layer stages are not run, because downstream trains its
@@ -52,16 +54,16 @@ ProtoViT's 5 + 10. The joint lr steps x0.1 halfway, after 17 joint epochs. Each 
 crop: 518 px, scale 0.5-1, RAD-DINO's CXR augmentation. The cross entropy weights each label's positives by
 n_neg / n_pos.
 
-    label_set="--label-set /shared/gpudata/songs1/protossl-rad-shared/label-sets/mcr-v1
-        --label-set-sha256 a3a862eb3af1647b0a0de0a631ab246b17d105207310d88a178b4174b5c61820
+    data="--data-manifest /shared/gpudata/songs1/protossl-rad-shared/data-manifests/mcr-v2
+        --data-manifest-sha256 <its provenance.json sha256> --labels chexbert14
         --dataset chexpertplus /opt/gpudata/cxr/chexpertplus --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr
         --dataset rexgradient /opt/gpudata/cxr/rexgradient"
     slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
-        --pipeline-stage learn-prototypes-supervised $label_set \
+        --pipeline-stage learn-prototypes-supervised $data \
         --pretrained-weights /opt/gpudata/models/dinov2/dinov2_vitb14_pretrain.pth \
         --pretrained-weights-sha256 0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73
     slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
-        --pipeline-stage project-prototypes-supervised $label_set \
+        --pipeline-stage project-prototypes-supervised $data \
         --pretrained-weights <the first job's protossl_export.pth> --pretrained-weights-sha256 <its sha256>
 
 Upstream, `metrics.jsonl` has loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR +
@@ -88,11 +90,12 @@ no fine-tuning:
 `slurm/ila.sh` chains them in one 1-GPU job:
 
     slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <pila|rila> <protossl-vit-v1 export> <its sha256> \
-        --dataset <downstream dataset> <its root>
+        --data-manifest <downstream manifest> --data-manifest-sha256 <sha256> --labels <label set> \
+        --dataset <downstream dataset> <its root> [--train-subset N]
 
 It publishes each stage's outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<exp>/<stage>/`, with
 the probe's `report.json` and `probs.pt` under `probe/`. Downstream datasets go in
-`protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (none yet).
+`protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX so far), each with a data manifest recipe.
 
 ### Matching after a projection
 

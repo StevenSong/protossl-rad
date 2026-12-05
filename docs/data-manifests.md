@@ -1,0 +1,214 @@
+# Data manifests
+
+A data manifest fixes a run's data: its images, their patients, studies and splits, the nested training subsets, and
+the files that hold the labels. Runs read only the manifest, the label files of the label set they use, and the image
+files. They never read the rest of a source dataset's metadata. So a manifest gives the same data under any later code
+or library version.
+
+Every pipeline uses manifests:
+
+- **ProtoSSL MCR** (DINOv2 with a prototype bank, trained in dinov2-protossl) uses the pretraining manifest's images
+  and no labels.
+- **SupProto MCR** (ProtoViT trained on the labels, this repo) uses the same manifest's images and its CheXbert label
+  set.
+- **Downstream transfer** (pila, rila) uses one manifest per downstream dataset, with its split, training subsets and
+  labels.
+
+The two MCR arms see the same images, so they differ only in their objective.
+
+A manifest is a directory under `/shared/gpudata/songs1/protossl-rad-shared/data-manifests/<name>/`. Once built, it
+is never changed. A new derivation gets a new name (`mcr-v3`, `brax-v2`, ...).
+
+```
+data.csv          one row per image (columns below), sorted by dataset and image_id
+sources/...       inputs that aren't part of a dataset release, e.g. the LaB-RAG report label export
+provenance.json   role, recipe, label sets, rules, inputs, code version, counts, checksums of every other file
+```
+
+Release files (a dataset's metadata tables, a label spreadsheet that ships with the dataset) are never copied. The
+manifest records their sha256, and whoever reads one checks it. Files in `sources/` can contain MIMIC-CXR-derived
+data, so the MIMIC DUA applies: never copy them to a public repo or an external service.
+
+## data.csv
+
+| column | meaning |
+|---|---|
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`), also its image cache directory |
+| `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
+| `split` | `train`, `val` or `test` |
+| `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
+| `rel_path` | the image file, relative to the dataset root the run is given |
+| `width`, `height` | the source image's size in pixels, before cache downsampling |
+| `train_subset` | the smallest nested training subset the image is in; blank outside train and in no subset |
+
+`--train-subset N` selects the training images with `train_subset <= N`. The subsets nest, so subset 256 is inside
+subset 512, and so on.
+
+## Label sets
+
+The labels stay raw, as their source codes them. The code at the run's commit reads and encodes them. Each label set is
+a named entry in `provenance.json`'s `label_sets`:
+
+| field | meaning |
+|---|---|
+| `label_names` | the labels, in order |
+| `key` | the `data.csv` column the label rows are keyed by (`study_id` or `image_id`) |
+| `coding` | the raw values; `chexbert` is 1 positive, 0 negative, -1 uncertain, blank not mentioned |
+| `encoding` | the rule from raw values to targets, e.g. `chexbert-uncertain-negative` (positive → 1, else 0) |
+| `datasets` | per dataset: `root` (`manifest` or `dataset`), `path`, `reader`, `reader_args`, `files` (path → sha256) |
+
+Readers and encodings are named functions in `protossl_rad.datasets.cxr._manifest_labels`. An encoding's name is a
+fixed rule: changing what an encoding does needs a new name, and a test pins each rule's mapping. A label set covers
+every image of its manifest, and the build fails otherwise.
+
+One manifest can have several label sets over the same images. The two PadChest label variants, for example, are two
+label sets of one manifest.
+
+## Recipes
+
+`build_data_manifest build --recipe <recipe>` derives a manifest from the source datasets:
+
+| recipe | role | images | label sets |
+|---|---|---|---|
+| `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
+| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
+
+A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
+(`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`).
+
+### pretrain: report labels (upstream, LaB-RAG)
+
+These are per-study CheXbert labels of the report text, produced by the LaB-RAG project:
+
+- repo [uc-cdis/label-boosted-RAG-for-RRG](https://github.com/uc-cdis/label-boosted-RAG-for-RRG), branch
+  `revision`
+- labeller code in `src/labrag/labelers/` (CheXbert: `chexbert.py`), stage `src/labrag/stages/labels.py`
+- export at `/shared/gpudata/songs1/labrag-shared/labels/<dataset>/<section>/<labeler>/`
+
+The `chexbert14` labeller is off-the-shelf CheXbert (Smit et al. 2020), using the authors' code, checkpoint and output
+coding. No Finding is only ever 1 or blank. Each upstream `manifest.json` records the hashes of the source files it
+read, the CheXbert and BERT weights (sha256 and HF revision), the CheXbert code commit, the LaB-RAG commit (`5487ece`,
+public, on `revision`) and package versions. That is enough to re-run the upstream stage.
+
+Upstream only includes a study in a section's file if the study has at least one usable frontal image (PA/AP) and a
+non-empty section. For MIMIC, images with no ViewPosition don't count as frontal. The 54 MIMIC reports covered by the
+official parser's custom rules have no sections, and one corrupt CheXpert+ image removes its study. The section text
+comes from:
+
+- **MIMIC-CXR:** the official MIT-LCP `section_parser.py`, taking the last section of each name.
+- **ReXGradient:** the `Findings` and `Impression` fields of the release metadata JSON.
+- **CheXpert+:** `section_findings` and `section_impression` of the release CSV, taken from the study's preferred
+  frontal image row. Parser debris such as `,` `.` `/` `;` `and` counts as empty.
+
+Upstream also ships a `findings+impression` section, but it only covers studies that have both sections (about a
+quarter of the CheXpert+ studies), so it isn't used.
+
+### pretrain: combining the sections (reader `labrag-report-labels`)
+
+The findings and impression files are combined over every study that has either section
+(`protossl_rad.datasets.cxr._report_labels`):
+
+- For each label, the first of positive, uncertain, negative stated in any section wins. Otherwise the label is
+  blank.
+- No Finding is cleared wherever another label, other than Support Devices, is positive.
+
+This is upstream's own combination rule. It reproduces upstream's `findings+impression` labels exactly wherever both
+sections exist. The encoding `chexbert-uncertain-negative` then makes the targets binary: positive → 1; negative,
+uncertain and not mentioned → 0.
+
+One consequence of the No Finding rule: in about 2% of studies, one section reads normal while the other hedges a
+finding. Those studies keep No Finding = 1, and the hedged finding becomes 0. Almost all of them are in train:
+
+| | train | val | test |
+|---|---|---|---|
+| MIMIC-CXR | 4,081 | 25 | 40 |
+| ReXGradient | 1,308 | 85 | 95 |
+| CheXpert+ | 342 | — | 1 |
+
+This was kept deliberately. On MIMIC test, though, these studies are 15% of the No Finding images.
+
+### pretrain: images
+
+CheXpert+ `valid` is the test split; CheXpert+ has no val split. Each image takes its study's labels. Counts (the same
+images as the earlier label set `mcr-v1`, image set sha256 `a3a862eb...`):
+
+| dataset | train | val | test |
+|---|---|---|---|
+| CheXpert+ | 190,735 of 190,851 | — | 202 of 202 |
+| MIMIC-CXR | 227,468 of 237,983 | 1,880 of 1,959 | 3,082 of 3,403 |
+| ReXGradient | 72,853 of 72,854 | 5,185 of 5,185 | 5,220 of 5,220 |
+
+Most of the MIMIC drop is reports with neither section.
+
+### brax
+
+BRAX has no official split. As in ProtoSSL's ECG datasets without one, patients are split 50 / 10 / 40 by its PTB-XL
+stratifier. The classes are the labels (raw 1 = positive), 20-year age bins and sex, each the maximum over the
+patient's kept images. Val and test keep all of a patient's kept images. Every label has a positive in every split.
+The training subsets are ProtoSSL's: one positive per label is held out and added to every subset, and the rest are
+subsampled by age bin × sex, nested from 8192 down to 256. The labels are the release's CheXpert-labeller labels per
+image, and are encoded as upstream's (uncertain → 0).
+
+Counts: 9,574 / 1,959 / 7,775 images (7,565 / 1,498 / 6,050 patients). `provenance.json`'s `counts` has the positives
+and raw uncertain labels per label and split.
+
+## Building and verifying
+
+`build_data_manifest build`:
+
+1. copies the recipe's non-release inputs into `sources/`, each checked against its own manifest
+2. derives `data.csv` from the source datasets
+3. reads every label set as runs do, and fails if any image has no label row
+4. writes `provenance.json`: the sha256 of every release file read, the rules, the label sets, the counts and the
+   checksums of every file
+5. makes the files read-only and publishes the directory with a single rename
+
+It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
+the recorded commit is the code that ran:
+
+    slurm/submit.sh --cpus-per-task=16 -- python -m protossl_rad.tools.build_data_manifest build --recipe pretrain \
+        --out /shared/gpudata/songs1/protossl-rad-shared/data-manifests/mcr-v2 \
+        --dataset chexpertplus /opt/gpudata/cxr/chexpertplus \
+        --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr \
+        --dataset rexgradient /opt/gpudata/cxr/rexgradient \
+        --report-labels chexpertplus /shared/gpudata/songs1/labrag-shared/labels/chexpertplus \
+        --report-labels mimic-cxr /shared/gpudata/songs1/labrag-shared/labels/mimic \
+        --report-labels rexgradient /shared/gpudata/songs1/labrag-shared/labels/rexgradient
+    slurm/submit.sh --cpus-per-task=16 -- python -m protossl_rad.tools.build_data_manifest build --recipe brax \
+        --out /shared/gpudata/songs1/protossl-rad-shared/data-manifests/brax-v1 \
+        --dataset brax /opt/gpudata/cxr/brax
+
+The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
+headers), which exists on nvl03. It prints `provenance.json`'s sha256, which is what runs pin.
+
+`build_data_manifest verify <manifest> --dataset ...` checks a manifest from any later commit. It:
+
+- checks every file against `provenance.json`, and the release files against their recorded sha256
+- re-derives `data.csv`, the label sets, the rules and the counts with the current code, and compares them
+
+## Using a manifest
+
+```python
+from protossl_rad.datasets.cxr import make_manifest_dataset, open_data_manifest
+
+manifest = open_data_manifest(path, sha256)  # path + provenance.json sha256 come from the run's config
+common = dict(dataset_paths=dataset_paths, split="train")
+images_only = make_manifest_dataset(manifest, **common)  # ProtoSSL MCR: no label file is read
+labelled = make_manifest_dataset(manifest, **common, label_set="chexbert14")  # SupProto MCR
+```
+
+The trainer takes `--data-manifest DIR --data-manifest-sha256 SHA --labels NAME --dataset NAME ROOT ...`. Its exports
+record the manifest, its sha256, the image set sha256, and the label set's name, identity (`label_set_id`, the sha256
+of its entry) and encoding. A stage that starts from a labelled bank checks that the bank was labelled on the same
+image set, label set, label subset and training subset. Exports from before data manifests record only
+`label_set_images_sha256`, which is checked as the image set.
+
+Patient and image ids (`source_ids`, `sample_ids`) are numbered over the dataset's rows in the manifest, all splits
+included. So they don't depend on the split or the subset.
+
+## Caveats
+
+- These are report labels, so they carry the usual CheXbert / CheXpert labeller errors. They also reflect reporting
+  conventions and clinical context, not only the image. Prefer image-grounded labels (e.g. VinDr-CXR, the CheXpert
+  radiologist val/test sets) for evaluation.
+- RAD-DINO was pretrained on BRAX, so a RAD-DINO baseline on BRAX is contaminated.

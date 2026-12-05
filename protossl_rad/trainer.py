@@ -9,8 +9,9 @@
     python -m protossl_rad.trainer --pipeline-stage <stage> --output-dir <empty dir> \\
         --pretrained-weights <weights> --pretrained-weights-sha256 <sha256> <data> [stage options]
 
-<data> is a label set (upstream: --label-set <dir> --label-set-sha256 <its images.csv sha256> and --dataset NAME ROOT
-for each of its datasets) or one downstream dataset (--dataset NAME ROOT). Every stage but
+<data> is a data manifest and one of its label sets: --data-manifest <dir> --data-manifest-sha256 <its provenance.json
+sha256> --labels <label set> and --dataset NAME ROOT for each of its datasets (a pretrain manifest: upstream, a
+downstream one: downstream). Every stage but
 compute-embeddings writes its model as protossl_export.pth, the next stage's --pretrained-weights. Frozen transfer
 (pila from a ProtoSSL MCR export, rila from a projected SupProto MCR export) is learn-prototype-assignments ->
 project-prototypes-supervised -> compute-embeddings -> protossl_rad.tools.probe_embeddings (slurm/ila.sh).
@@ -27,15 +28,8 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import ConcatDataset, DataLoader
 
-from protossl_rad.datasets.cxr import (
-    CHEXBERT_LABELS,
-    DOWNSTREAM_DATASETS,
-    PRETRAIN_VIEWS,
-    make_dataset,
-    make_pretrain_dataset,
-    open_label_set,
-)
-from protossl_rad.datasets.cxr._label_set import file_sha256
+from protossl_rad.datasets import file_sha256
+from protossl_rad.datasets.cxr import make_manifest_dataset, open_data_manifest
 from protossl_rad.defines import RAD_DINO_MEAN, RAD_DINO_STD
 from protossl_rad.downstream import assign_prototypes, assigned_supproto, compute_embeddings, preprocessing_transform
 from protossl_rad.models import EXPORT_FORMAT, VisionTransformer, load_pretrained, make_export
@@ -107,71 +101,69 @@ def init_distributed() -> torch.device:
 
 class Data:
     """
-    a stage's images and labels: a label set's (upstream, CheXbert-14 report labels) or one downstream dataset's (its
-    own labels, frontal images as in pretraining)
+    a stage's images and labels: one label set of a data manifest, a pretrain manifest (upstream) or a downstream one
     """
 
     def __init__(self, args: argparse.Namespace):
         self.paths = dict(args.dataset)
-        self.upstream = args.label_set is not None
+        self.manifest = open_data_manifest(args.data_manifest, args.data_manifest_sha256)
+        if sorted(self.paths) != self.manifest.datasets:
+            raise ValueError(
+                f"{args.data_manifest} lists {self.manifest.datasets}, --dataset gave {sorted(self.paths)}"
+            )
+        self.upstream = self.manifest.role == "pretrain"
+        self.label_set = args.labels
+        entry = self.manifest.label_set(self.label_set)
         self.label_subset = args.label_subset
+        self.label_names = list(self.label_subset or entry["label_names"])
         self.train_subset = args.train_subset
-        if self.upstream and (self.label_subset is not None or self.train_subset is not None):
-            raise ValueError("--label-subset and --train-subset are for a downstream dataset")
-        if self.upstream:
-            if args.label_set_sha256 is None:
-                raise ValueError("--label-set needs --label-set-sha256")
-            label_set = open_label_set(args.label_set, args.label_set_sha256)
-            self.common = {
-                "dataset_paths": self.paths,
-                "image_manifest": label_set.image_manifest,
-                "report_labels_paths": label_set.report_labels_paths,
-            }
-            self.label_names: list[str] | None = list(CHEXBERT_LABELS)
-            self.provenance = {
-                "label_set": label_set.root,
-                "label_set_images_sha256": label_set.images_sha256,
-                "datasets": self.paths,
-            }
-        else:
-            if len(self.paths) != 1:
-                raise ValueError("without --label-set, give exactly one downstream --dataset")
-            ((self.name, self.root),) = self.paths.items()
-            if self.name not in DOWNSTREAM_DATASETS:
-                raise ValueError(f"{self.name} is not a downstream dataset, expected one of {DOWNSTREAM_DATASETS}")
-            self.label_names = None  # the dataset's, set by the first split
-            self.provenance = {
-                "dataset": self.name,
-                "dataset_path": self.root,
-                "label_subset": self.label_subset,
-                "train_subset": self.train_subset,
-            }
+        if self.train_subset is not None and self.train_subset not in self.manifest.train_subset_sizes:
+            raise ValueError(f"--train-subset must be one of {self.manifest.train_subset_sizes}")
+        self.provenance = {
+            "data_manifest": self.manifest.root,
+            "data_manifest_sha256": self.manifest.sha256,
+            "datasets": self.paths,
+            **self.identity(),
+        }
+
+    def identity(self) -> dict:
+        # what a bank's labels were learnt on: a later stage on the same bank must use the same (`check_same_data`)
+        return {
+            "image_set_sha256": self.manifest.image_set_sha256,
+            "label_set": self.label_set,
+            "label_set_id": self.manifest.label_set_id(self.label_set),
+            "label_encoding": self.manifest.label_set(self.label_set)["encoding"],
+            "label_subset": self.label_subset,
+            "train_subset": self.train_subset,
+        }
+
+    def check_same_data(self, source: dict, weights: str) -> None:
+        """
+        :param source: the meta of an export whose bank is labelled on some data (learn-prototypes-supervised's,
+            learn-prototype-assignments', project-prototypes-supervised's)
+        """
+        # exports from before data manifests recorded their images as the label set's images.csv sha256 and no label
+        # set identity (their labels were checked equal to mcr-v2's when it was built)
+        recorded = dict(source)
+        if "image_set_sha256" not in recorded and "label_set_images_sha256" in recorded:
+            recorded = {"image_set_sha256": recorded["label_set_images_sha256"]}
+        for key, value in self.identity().items():
+            if key in recorded and recorded[key] != value:
+                raise ValueError(f"{weights} was labelled on {key} {recorded[key]}, this data has {value}")
 
     def split(self, split: str, transform) -> ConcatDataset:
         # images missing from this node's cache are built first, by one process at a time (the cache's build lock):
         # no cache preflight per node, concurrent jobs and ranks wait for the first builder
-        if self.upstream:
-            data = make_pretrain_dataset(split=split, transform=transform, build_cache=True, **self.common)
-        else:
-            subset = {} if self.label_subset is None else {"label_subset": self.label_subset}
-            if split == "train" and self.train_subset is not None:
-                subset["train_subset"] = self.train_subset
-            dataset = make_dataset(
-                self.name,
-                dataset_path=self.root,
-                split=split,
-                views=PRETRAIN_VIEWS,
-                transform=transform,
-                build_cache=True,
-                **subset,
-            )
-            data = ConcatDataset([dataset])
-        for d in data.datasets:
-            if self.label_names is None:
-                self.label_names = list(d.label_names)
-            if list(d.label_names) != self.label_names:
-                raise ValueError(f"{d.name} {split} has labels {d.label_names}, expected {self.label_names}")
-        return data
+        return make_manifest_dataset(
+            self.manifest,
+            dataset_paths=self.paths,
+            split=split,
+            transform=transform,
+            build_cache=True,
+            label_set=self.label_set,
+            label_subset=self.label_subset,
+            train_subset=self.train_subset if split == "train" else None,
+        )
 
     @staticmethod
     def labels(data: ConcatDataset) -> torch.Tensor:
@@ -251,13 +243,15 @@ def _loader(args: argparse.Namespace, dataset, device: torch.device) -> DataLoad
         yield batch
 
 
-def _labelled_supproto(args: argparse.Namespace, export: tuple, label_names: list[str]) -> SupProto:
+def _labelled_supproto(args: argparse.Namespace, export: tuple, data: Data) -> SupProto:
     """
     the SupProto of a loaded export (load_pretrained's) whose bank is label-specific (learn-prototypes-supervised's,
-    learn-prototype-assignments' or project-prototypes-supervised's) for the data's labels, matched as its bank
+    learn-prototype-assignments' or project-prototypes-supervised's) for the data's labels, matched as its bank. the
+    bank must have been labelled on the same images, label set and subsets as the data
     """
     backbone, bank, info = export
     source = info["meta"]
+    label_names = data.label_names
     if "label_names" not in source or "n_prototypes_per_label" not in source:
         raise ValueError(
             f"{args.pretrained_weights} has no label-specific bank (label_names, n_prototypes_per_label): "
@@ -265,6 +259,7 @@ def _labelled_supproto(args: argparse.Namespace, export: tuple, label_names: lis
         )
     if source["label_names"] != label_names:
         raise ValueError(f"{args.pretrained_weights} has labels {source['label_names']}, the data {label_names}")
+    data.check_same_data(source, args.pretrained_weights)
     model = SupProto(
         backbone=backbone,
         n_labels=len(label_names),
@@ -290,7 +285,7 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
     meta = _provenance(args, data)
     if _is_export(args.pretrained_weights):
         export = load_pretrained(args.pretrained_weights, chunk_size=args.chunk_size)
-        model, info = _labelled_supproto(args, export, data.label_names), export[2]
+        model, info = _labelled_supproto(args, export, data), export[2]
         if args.n_prototypes_per_label not in (None, model.n_prototypes_per_label):
             raise ValueError(f"{args.pretrained_weights} has {model.n_prototypes_per_label} prototypes per label")
         # train_transform's crop size and normalization are DINOv2_PREPROCESSING's
@@ -344,10 +339,8 @@ def project_prototypes_supervised(args: argparse.Namespace, data: Data, device: 
         raise ValueError(f"{args.pretrained_weights} is already projected")
     transform = preprocessing_transform(info["preprocessing"])
     train_dataset = data.split("train", transform)
-    model = _labelled_supproto(args, export, data.label_names)
-    if data.upstream and source.get("label_set_images_sha256") != data.provenance["label_set_images_sha256"]:
-        raise ValueError(f"{args.pretrained_weights} was trained on another label set")
-    # the validation cross entropy needs binary labels: upstream only (downstream, the linear probe evaluates)
+    model = _labelled_supproto(args, export, data)
+    # validation cross entropy upstream only (downstream, the linear probe evaluates)
     val_dataset = data.split("val", transform) if data.upstream else None
     config = _config(args)
     pos_weight = source.get("pos_weight")
@@ -461,27 +454,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="full path: DINOv2 backbone weights (learn-prototypes-supervised) or a protossl-vit-v1 export",
     )
     parser.add_argument("--pretrained-weights-sha256", required=True)
-    parser.add_argument("--label-set", help="full path to the label set directory (upstream data)")
-    parser.add_argument("--label-set-sha256", help="sha256 of the label set's images.csv")
+    parser.add_argument("--data-manifest", required=True, help="full path to the data manifest directory")
+    parser.add_argument("--data-manifest-sha256", required=True, help="sha256 of its provenance.json")
+    parser.add_argument("--labels", required=True, help="the data manifest's label set to use")
     parser.add_argument(
         "--dataset",
         nargs=2,
         action="append",
         metavar=("NAME", "PATH"),
         required=True,
-        help="a label set's datasets, or one downstream dataset, and their roots",
+        help="each of the data manifest's datasets and the full path to its root",
     )
     parser.add_argument(
         "--label-subset",
         nargs="+",
         metavar="LABEL",
-        help="a downstream dataset's labels to keep, in this order (default: all of them)",
+        help="the label set's labels to keep, in this order (default: all of them)",
     )
     parser.add_argument(
         "--train-subset",
         type=int,
         metavar="N",
-        help="a downstream dataset's nested training subset of N images (ProtoSSL's data subset experiments), "
+        help="the data manifest's nested training subset of N images (ProtoSSL's data subset experiments), "
         "val and test stay whole",
     )
     parser.add_argument(

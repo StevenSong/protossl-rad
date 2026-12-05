@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -9,8 +9,6 @@ from torch.utils.data import Dataset
 from ...defines import SPLIT_T, UNKNOWN_LABEL, VIEW_T, canonical_view
 from .._image_cache import CachedImages, SourceReader, load_cached_images
 from ._cxr_image_io import read_cxr_image
-from ._image_manifest import read_image_manifest
-from ._report_labels import CHEXBERT_LABELS, encode_report_labels, get_report_labels
 
 # columns every dataset's per-image metadata must have before calling `_setup`
 REQUIRED_COLUMNS = ["image_id", "patient_id", "study_id", "split", "view_raw", "rel_path"]
@@ -30,8 +28,8 @@ def with_ids(df: pd.DataFrame) -> pd.DataFrame:
 class BaseCXRDataset(Dataset, ABC):
     name: str  # cache subdirectory
     report_labels_dataset: str | None = None  # the report label export's name for this dataset, if it has labels
-    # source tables the per-image metadata is parsed from, relative to the dataset root (hashed into label set
-    # provenance). image sizes read from image headers aren't covered
+    # source tables the per-image metadata is parsed from, relative to the dataset root (their sha256 go into data
+    # manifest provenance). image sizes read from image headers aren't covered (data.csv records them)
     metadata_files: tuple[str, ...] = ()
     source_ids: torch.Tensor  # (N,), patient, N = n_images
     sample_ids: torch.Tensor  # (N,), image
@@ -77,16 +75,11 @@ class BaseCXRDataset(Dataset, ABC):
         as_rgb: bool,
         use_cache: bool,
         build_cache: bool,
-        report_labels_path: str | None = None,
-        image_manifest: str | None = None,
-        image_ids: Collection[str] | None = None,
         reader: SourceReader = read_cxr_image,
     ):
-        # report_labels_path: full path to the dataset's directory of the report label export (see `_report_labels`),
-        # keeps only images of studies with a labelled section and attaches their binary CheXbert labels. sets
-        # labels / label_names (None without report labels), subclasses with their own labels set them after this.
-        # image_manifest: full path to an image manifest (see `_image_manifest`), keeps exactly its images of the split
-        # image_ids: also keep only these images (e.g. a training subset), ids stay those of full_df
+        # a source dataset's images of a split, views and sizes, read from its own metadata: what data manifest
+        # recipes select from (protossl_rad.tools.build_data_manifest); runs read a manifest (`ManifestCXRDataset`).
+        # sets labels / label_names to None, subclasses with their own labels set them after this.
         # full_df covers every split, so ids are stable no matter which split/views are selected
         missing_cols = set(REQUIRED_COLUMNS) - set(full_df.columns)
         assert not missing_cols, f"metadata is missing columns: {missing_cols}"
@@ -109,46 +102,9 @@ class BaseCXRDataset(Dataset, ABC):
             if not has_size:
                 raise ValueError(f"{self.name} metadata has no image sizes, can't filter by min_short_edge")
             mask &= full_df[SIZE_COLUMNS].min(axis=1) >= min_short_edge
-        report_labels = None
-        if report_labels_path is not None:
-            if self.report_labels_dataset is None:
-                raise ValueError(f"{self.name} has no report labels")
-            report_labels = get_report_labels(
-                report_labels_path, dataset=self.report_labels_dataset, cache_name=self.name
-            )
-            # every labelled study has images, a miss means the label export and the metadata disagree on study ids
-            unknown = report_labels.index[~report_labels.index.isin(full_df["study_id"])]
-            assert unknown.empty, f"{len(unknown)} labelled studies not in {self.name} metadata: {list(unknown[:5])}"
-            # studies without a labelled section (no findings or impression) are dropped
-            mask &= full_df["study_id"].isin(report_labels.index)
-        if image_manifest is not None:
-            listed = read_image_manifest(image_manifest)
-            listed = listed[listed["dataset"] == self.name]
-            if listed.empty:
-                raise ValueError(f"{image_manifest} lists no {self.name} images")
-            meta = full_df.set_index("image_id").reindex(listed["image_id"])[["study_id", "split"]]
-            unknown = listed["image_id"][meta["split"].isna().to_numpy()]
-            assert unknown.empty, f"{len(unknown)} manifest images not in {self.name} metadata: {list(unknown[:5])}"
-            assert (meta.to_numpy() == listed[["study_id", "split"]].to_numpy()).all(), (
-                f"{image_manifest} disagrees with the {self.name} metadata on some images' study or split"
-            )
-            listed = set(listed.loc[listed["split"] == split, "image_id"])
-            mask &= full_df["image_id"].isin(listed)
-        if image_ids is not None:
-            mask &= full_df["image_id"].isin(image_ids)
         df = full_df[mask].reset_index(drop=True)
-        if image_manifest is not None and len(df) != len(listed):
-            dropped = sorted(listed - set(df["image_id"]))
-            raise ValueError(
-                f"{len(dropped)} {self.name} {split} images of {image_manifest} are excluded by the views, "
-                f"min_short_edge or report label filters, e.g. {dropped[:5]}"
-            )
         self.labels = None
         self.label_names = None
-        if report_labels is not None:
-            self.label_names = list(CHEXBERT_LABELS)
-            labels = encode_report_labels(report_labels).loc[df["study_id"]]
-            self.labels = torch.tensor(labels.to_numpy(), dtype=torch.long)
         self._load(
             df=df,
             dataset_path=dataset_path,

@@ -3,11 +3,16 @@ import pandas as pd
 import pytest
 from PIL import Image
 
-from protossl_rad.datasets.cxr import CHEXBERT_LABELS, DOWNSTREAM_DATASETS, PRETRAIN_DATASETS, make_dataset
+from protossl_rad.datasets.cxr import CHEXBERT_LABELS, DOWNSTREAM_DATASETS, PRETRAIN_DATASETS
 from protossl_rad.datasets.cxr import _brax_dataset
-from protossl_rad.datasets.cxr._brax_dataset import METADATA_FILE, SPLIT_FRACTIONS, get_brax_metadata, train_subsets
+from protossl_rad.datasets.cxr._brax_dataset import (
+    METADATA_FILE,
+    SPLIT_FRACTIONS,
+    derive_brax_images,
+    read_brax_images,
+    read_brax_labels,
+)
 from protossl_rad.datasets.cxr._splits import age_bin, nested_train_subsets, stratify_groups
-from protossl_rad.defines import UNKNOWN_LABEL
 
 N_PATIENTS = 300
 VIEWS = ["PA", "L", np.nan, "AP"]  # frontal, lateral, blank (other), frontal
@@ -45,58 +50,38 @@ def brax_root(tmp_path):
     return str(tmp_path)
 
 
-def load(root, split, **kwargs):
-    return make_dataset("brax", dataset_path=root, split=split, views=["frontal"], use_cache=False, **kwargs)
-
-
 def test_brax_is_downstream_only():
     assert "brax" in DOWNSTREAM_DATASETS and "brax" not in PRETRAIN_DATASETS
 
 
-def test_brax_frontal_images_labels_and_patient_split(brax_root):
-    seen = {}
-    for split in SPLIT_FRACTIONS:
-        ds = load(brax_root, split)
-        df = ds._df
-        assert set(df["view_raw"]) <= {"PA", "AP"}  # laterals and blank views dropped
-        assert (df["split"] == split).all()
-        assert ds.label_names == CHEXBERT_LABELS and ds.labels.shape == (len(ds), 14)
-        assert ((ds.labels == 1).sum(0) > 0).all()  # every label in every split
-        for p, row in zip(df["patient_id"], ds.labels):
-            # 1 / 0 / uncertain / not mentioned -> 1, 0, UNKNOWN_LABEL, 0
-            assert row[CHEXBERT_LABELS.index("Cardiomegaly")] == [1, 0, UNKNOWN_LABEL, 0][int(p[3:]) % 4]
-        image = ds[0]["image"]
-        assert image.mode == "RGB" and image.size == (24, 20)
-        seen[split] = set(df["patient_id"])
-        assert abs(len(seen[split]) / N_PATIENTS - SPLIT_FRACTIONS[split]) < 0.05
-    assert sum(map(len, seen.values())) == N_PATIENTS and len(set.union(*seen.values())) == N_PATIENTS
-    df = get_brax_metadata(brax_root)
-    assert df.loc[df["patient_id"] == "id_0000", "age"].tolist() == [85] * 4  # "85 or more"
+def test_read_brax_images(brax_root):
+    images = read_brax_images(brax_root)
+    assert len(images) == 4 * N_PATIENTS and images["image_id"].is_unique
+    assert images.loc[images["patient_id"] == "id_0000", "age"].tolist() == [85] * 4  # "85 or more"
+    # blank ViewPosition is "other", not frontal
+    assert images.groupby("view").size().to_dict() == {"frontal": 600, "lateral": 300, "other": 300}
+    assert images.loc[images["view"] == "other", "view_raw"].eq("").all()
 
 
-def test_brax_label_subset(brax_root):
-    ds = load(brax_root, "train", label_subset=["No Finding", "Cardiomegaly"])
-    assert ds.label_names == ["No Finding", "Cardiomegaly"]
-    assert ds.labels.tolist() == ds._df[["No Finding", "Cardiomegaly"]].to_numpy().tolist()
-    with pytest.raises(ValueError, match="not in the current label set"):
-        load(brax_root, "train", label_subset=["Nodule"])
-
-
-def test_brax_train_subsets(brax_root, monkeypatch):
+def test_derive_brax_images(brax_root, monkeypatch):
     monkeypatch.setattr(_brax_dataset, "TRAIN_SUBSET_SIZES", (64, 32))
-    full = load(brax_root, "train")
-    subsets = train_subsets(get_brax_metadata(brax_root))
-    assert set(subsets[32]) <= set(subsets[64]) <= set(full._df["image_id"])
-    ds = load(brax_root, "train", train_subset=32, label_subset=["Edema"])
-    assert sorted(ds._df["image_id"]) == sorted(subsets[32]) and len(ds) == 32
-    # same ids as in the whole split, the subset only selects
-    whole = full._df.set_index("image_id")["sample_id"]
-    assert ds.sample_ids.tolist() == whole.loc[ds._df["image_id"]].tolist()
-    assert (ds.labels == 1).any()
-    with pytest.raises(ValueError, match="must be one of"):
-        load(brax_root, "train", train_subset=48)
-    with pytest.raises(ValueError, match="frontal train split"):
-        load(brax_root, "test", train_subset=32)
+    images = derive_brax_images(brax_root, views=("frontal",), min_short_edge=20)
+    assert len(images) == 2 * N_PATIENTS and set(images["view_raw"]) == {"PA", "AP"}
+    assert (images[["width", "height"]].to_numpy() == [24, 20]).all()
+    # patient-level split close to the fractions, every label positive in every split
+    assert images.groupby("patient_id")["split"].nunique().max() == 1
+    patients = images.drop_duplicates("patient_id")["split"].value_counts(normalize=True)
+    assert all(abs(patients[split] - f) < 0.05 for split, f in SPLIT_FRACTIONS.items())
+    positives = (read_brax_labels(f"{brax_root}/{METADATA_FILE}").loc[images["image_id"]] == 1).set_axis(images.index)
+    assert (positives.groupby(images["split"]).sum() > 0).all(axis=None)
+    # nested subsets of the training images: train_subset = the smallest one an image is in
+    train = images[images["split"] == "train"]
+    assert images.loc[images["split"] != "train", "train_subset"].isna().all()
+    for size in (32, 64):
+        subset = train[(train["train_subset"] <= size).fillna(False).astype(bool)]
+        assert len(subset) == size and (positives.loc[subset.index].sum() > 0).all()
+    with pytest.raises(ValueError, match="no positive"):  # every image below the size
+        derive_brax_images(brax_root, views=("frontal",), min_short_edge=21)
 
 
 def test_age_bins_as_protossl():

@@ -89,9 +89,9 @@ def code_version() -> dict:
         return {"commit": None, "dirty": None}
 
 
-def release_files(name: str, path: str) -> dict[str, str]:
+def release_files(recipe, name: str, path: str) -> dict[str, str]:
     # the dataset's metadata tables the recipe parses, and its release checksum list if it has one
-    files = list(DATASETS[name].metadata_files)
+    files = list(recipe.metadata_files(name))
     if (Path(path) / RELEASE_CHECKSUMS).exists():
         files.append(RELEASE_CHECKSUMS)
     return {f: file_sha256(Path(path) / f) for f in files}
@@ -111,6 +111,9 @@ class Derived:
 
 class PretrainRecipe:
     role = "pretrain"
+
+    def metadata_files(self, name: str) -> tuple[str, ...]:
+        return DATASETS[name].metadata_files
 
     def check(self, dataset_paths: dict[str, str]):
         allowed = _data_manifest.role_datasets(self.role)
@@ -203,6 +206,9 @@ class PretrainRecipe:
 
 class BraxRecipe:
     role = "downstream"
+
+    def metadata_files(self, name: str) -> tuple[str, ...]:
+        return (_brax_dataset.METADATA_FILE,)
 
     def check(self, dataset_paths: dict[str, str]):
         if list(dataset_paths) != ["brax"] or "brax" not in _data_manifest.role_datasets(self.role):
@@ -348,7 +354,7 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str]):
             "scikit-learn": sklearn.__version__,
         },
         "datasets": {
-            name: {"dataset_path": path, "release_files": release_files(name, path)}
+            name: {"dataset_path": path, "release_files": release_files(recipe, name, path)}
             for name, path in dataset_paths.items()
         },
         "inputs": inputs,
@@ -380,7 +386,7 @@ def verify(args: argparse.Namespace, dataset_paths: dict[str, str]):
         if file_sha256(root / rel) != sha:
             failures.append(f"{rel} differs from its recorded checksum")
     for name, path in dataset_paths.items():
-        if release_files(name, path) != provenance["datasets"][name]["release_files"]:
+        if release_files(recipe, name, path) != provenance["datasets"][name]["release_files"]:
             failures.append(f"{name}'s release files differ from those the manifest was built from")
     current = code_version()
     print(f"built at {provenance['code']['commit']}, verifying at {current['commit']} (dirty: {current['dirty']})")
@@ -425,8 +431,5 @@ if __name__ == "__main__":
         else:
             p.add_argument("manifest", help="full path to the data manifest directory")
     args = parser.parse_args()
-    for name, _ in args.dataset:
-        if name not in DATASETS:
-            parser.error(f"unknown dataset {name}, expected one of {list(DATASETS)}")
     dataset_paths = dict(args.dataset)
     build(args, dataset_paths) if args.command == "build" else verify(args, dataset_paths)

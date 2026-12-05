@@ -18,7 +18,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .._utils import load_cached_metadata
 
 # the 14 CheXpert labels in CheXbert's output order
 CHEXBERT_LABELS = [
@@ -44,8 +43,6 @@ REPORT_SECTIONS = ("findings", "impression")
 REPORT_LABELER = "chexbert14"
 # per label, the first of positive, uncertain, negative stated in any section wins (written lowest first)
 SECTION_PRIORITY = (0.0, -1.0, 1.0)
-# bump when combine_sections changes so cached label tables aren't reused
-REPORT_LABELS_VERSION = 1
 
 
 def combine_sections(tables: Sequence[pd.DataFrame]) -> pd.DataFrame:
@@ -101,32 +98,12 @@ def section_sha256s(labels_path: str, dataset: str) -> dict[str, str]:
 
 
 def build_report_labels(labels_path: str, *, dataset: str) -> pd.DataFrame:
-    # `get_report_labels` without the cache: reads and checks every section file
-    sha256s = section_sha256s(labels_path, dataset)
-    tables = [read_section(section_dir(labels_path, section), sha256s[section]) for section in REPORT_SECTIONS]
-    return combine_sections(tables)
-
-
-def get_report_labels(labels_path: str, *, dataset: str, cache_name: str) -> pd.DataFrame:
     """
     :param labels_path: full path to the dataset's export directory (holding `findings/` and `impression/`)
     :param dataset: the export's name for the dataset (checked against the manifests), e.g. `"mimic"`
-    :param cache_name: cache subdirectory, the dataset's `BaseCXRDataset.name`
-    :returns: CheXbert-coded labels (1 / 0 / -1, NaN = not mentioned in either section) indexed by study id
+    :returns: CheXbert-coded labels (1 / 0 / -1, NaN = not mentioned in either section) indexed by study id, from
+        every section file checked against its manifest
     """
     sha256s = section_sha256s(labels_path, dataset)
-    # keyed on the label files' checksums, not their path: the labels are read from different copies (NFS share,
-    # local copy) and the cache is copied between nodes
-    key = "_".join(f"{section}:{sha256s[section]}" for section in REPORT_SECTIONS)
-    df = load_cached_metadata(
-        name=cache_name,
-        build_fn=lambda: build_report_labels(labels_path, dataset=dataset).rename_axis("study_id").reset_index(),
-        content_key=f"report-labels-v{REPORT_LABELS_VERSION}_{dataset}_{REPORT_LABELER}_{key}",
-    )
-    df = df.set_index("study_id")[CHEXBERT_LABELS]
-    return df.replace("", np.nan).astype(float)
-
-
-def encode_report_labels(raw: pd.DataFrame) -> pd.DataFrame:
-    # binary targets: positive -> 1; negative, uncertain and not mentioned -> 0
-    return (raw[CHEXBERT_LABELS] == 1).astype(int)
+    tables = [read_section(section_dir(labels_path, section), sha256s[section]) for section in REPORT_SECTIONS]
+    return combine_sections(tables)

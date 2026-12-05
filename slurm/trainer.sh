@@ -4,7 +4,7 @@
 #
 #   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
 #     --pipeline-stage learn-prototypes-supervised \
-#     --label-set <label set dir> --label-set-sha256 <its images.csv sha256> \
+#     --data-manifest <data manifest dir> --data-manifest-sha256 <its provenance.json sha256> --labels chexbert14 \
 #     --dataset chexpertplus <root> --dataset mimic-cxr <root> --dataset rexgradient <root> \
 #     --pretrained-weights <dinov2_vitb14_pretrain.pth> --pretrained-weights-sha256 <sha256> [other trainer options]
 #
