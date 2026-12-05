@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 
@@ -22,10 +21,6 @@ def build_args(out, recipe, report_labels=None):
     return argparse.Namespace(out=str(out), recipe=recipe, report_labels=report_labels, allow_dirty=True)
 
 
-def pin(root) -> str:
-    return hashlib.sha256((root / "provenance.json").read_bytes()).hexdigest()
-
-
 def test_pretrain_build_open_verify(toy_pretrain, tmp_path, capsys, monkeypatch):  # noqa: F811
     dataset_paths, export_dir = toy_pretrain
     out = tmp_path / "data-manifests" / "toy-v1"
@@ -42,7 +37,7 @@ def test_pretrain_build_open_verify(toy_pretrain, tmp_path, capsys, monkeypatch)
     assert not os.access(out / "data.csv", os.W_OK)
     assert list(out.parent.iterdir()) == [out]  # no temp directory left behind
 
-    m = open_data_manifest(str(out), pin(out))
+    m = open_data_manifest(str(out))
     provenance = m.provenance
     assert m.role == "pretrain" and provenance["recipe"] == "pretrain"
     # frontal images of labelled studies (s4 and the val image's s5 have no labels)
@@ -106,7 +101,7 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     tool.build(build_args(out, "brax"), {"brax": brax_root})
     assert sorted(p.name for p in out.iterdir()) == ["data.csv", "provenance.json"]  # nothing copied
 
-    m = open_data_manifest(str(out), pin(out))
+    m = open_data_manifest(str(out))
     table = m.table
     assert m.role == "downstream" and set(table["view_raw"]) <= {"PA", "AP"}
     assert "image-5-0" not in set(table["image_id"]) and len(table) == 2 * 300 - 1

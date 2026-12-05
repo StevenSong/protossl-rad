@@ -21,8 +21,8 @@ This repo also hosts the supervised prototype (SupProto) models built on those w
 
 `python -m protossl_rad.trainer --pipeline-stage <stage>` runs one stage of ProtoSSL's ECG pipeline
 ([StevenSong/ProtoSSL](https://github.com/StevenSong/ProtoSSL), `protossl.trainer`) on chest X-rays. Each stage reads
-the previous stage's output through `--pretrained-weights` / `--pretrained-weights-sha256`, and writes its model as
-`protossl_export.pth` (`protossl-vit-v1`):
+the previous stage's output through `--pretrained-weights`, and writes its model as `protossl_export.pth`
+(`protossl-vit-v1`):
 
 | stage | from | writes |
 | --- | --- | --- |
@@ -31,15 +31,16 @@ the previous stage's output through `--pretrained-weights` / `--pretrained-weigh
 | `learn-prototype-assignments` | any export's bank | `assignment.pt`, n prototypes per label from the bank |
 | `compute-embeddings` | any export | `embeddings.pt`, image-level prototype activations on train / val / test |
 
-The data is a data manifest and one of its label sets: `--data-manifest DIR --data-manifest-sha256 <its
-provenance.json sha256> --labels NAME`, plus `--dataset NAME ROOT` for each of its datasets. A pretrain manifest is
-upstream data, a downstream one downstream data. A labelled bank is one whose prototypes belong to the data's
+The data is a data manifest and one of its label sets: `--data-manifest DIR --labels NAME`, plus `--dataset NAME
+ROOT` for each of its datasets. A pretrain manifest is upstream data, a downstream one downstream data. A labelled bank is one whose prototypes belong to the data's
 labels: a learn-prototypes-supervised, learn-prototype-assignments or project-prototypes-supervised export. A stage
 that starts from one checks that it was labelled on the same images, label set and subsets. Starting
 learn-prototypes-supervised from an assigned export gives ProtoSSL's -ft arms; training on downstream datasets
 (unknown labels, ProtoSSL's early-stopping schedule) is still to come. Every stage also writes `metrics.jsonl`, and
-each export's `meta` records the stage's provenance. `slurm/trainer.sh` runs one stage and publishes its outputs to
-`/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
+each export's `meta` records the stage's provenance: the path and sha256 of its weights and of the manifest's
+provenance.json, its label set, commit and job (see "Verifying runs"). Weights that aren't an export must be the
+released `dinov2_vitb14_pretrain.pth` (its sha256 is checked). `slurm/trainer.sh` runs one stage and publishes its
+outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<stage>/`.
 
 ### SupProto MCR
 
@@ -54,17 +55,14 @@ ProtoViT's 5 + 10. The joint lr steps x0.1 halfway, after 17 joint epochs. Each 
 crop: 518 px, scale 0.5-1, RAD-DINO's CXR augmentation. The cross entropy weights each label's positives by
 n_neg / n_pos.
 
-    data="--data-manifest /shared/gpudata/songs1/protossl-rad-shared/data-manifests/mcr-v2
-        --data-manifest-sha256 <its provenance.json sha256> --labels chexbert14
+    data="--data-manifest /shared/gpudata/songs1/protossl-rad-shared/data-manifests/mcr-v2 --labels chexbert14
         --dataset chexpertplus /opt/gpudata/cxr/chexpertplus --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr
         --dataset rexgradient /opt/gpudata/cxr/rexgradient"
     slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
         --pipeline-stage learn-prototypes-supervised $data \
-        --pretrained-weights /opt/gpudata/models/dinov2/dinov2_vitb14_pretrain.pth \
-        --pretrained-weights-sha256 0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73
+        --pretrained-weights /opt/gpudata/models/dinov2/dinov2_vitb14_pretrain.pth
     slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
-        --pipeline-stage project-prototypes-supervised $data \
-        --pretrained-weights <the first job's protossl_export.pth> --pretrained-weights-sha256 <its sha256>
+        --pipeline-stage project-prototypes-supervised $data --pretrained-weights <the first job's protossl_export.pth>
 
 Upstream, `metrics.jsonl` has loss terms, learning rates, bank statistics, and validation AUROC (MIMIC-CXR +
 ReXGradient val) after every epoch and after the projection. `projection.pt` records the image and patches each
@@ -87,11 +85,11 @@ no fine-tuning:
 4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (ProtoSSL's fixed C = 5e-4), scored
    on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
 
-`slurm/ila.sh` chains them in one 1-GPU job:
+`slurm/ila.sh` chains them in one 1-GPU job (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX):
 
-    slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <pila|rila> <protossl-vit-v1 export> <its sha256> \
-        --data-manifest <downstream manifest> --data-manifest-sha256 <sha256> --labels <label set> \
-        --dataset <downstream dataset> <its root> [--train-subset N]
+    slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <pila|rila> <protossl-vit-v1 export> \
+        --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
+        [--train-subset N]
 
 It publishes each stage's outputs to `/shared/gpudata/songs1/protossl-rad-shared/runs/<job-id>/<exp>/<stage>/`, with
 the probe's `report.json` and `probs.pt` under `probe/`. Downstream datasets go in
@@ -117,10 +115,20 @@ uv, pinned in `pyproject.toml` / `uv.lock` (`envs/install-uv.sh` installs the pi
 ## Jobs
 
 Cluster runs are submitted by the scripts in `experiments/`, one per experiment, run from a host with the Slurm
-client: `experiments/<name>.sh` submits the experiment's jobs (with their dependencies) and prints their ids. Each
-script states the experiment at its top and sets every input it uses: full dataset paths, and exports and data
-manifests with their sha256. A script whose inputs don't exist yet refuses to submit until its pins are set. Commit
-and push a script before running it, so the jobs run the commit that records it.
+client: `experiments/<name>.sh` submits the experiment's jobs, chained by Slurm dependencies, and prints their ids.
+Each script states the experiment at its top and sets every input by its full path: datasets, data manifests, the
+exports it starts from, and later jobs' inputs as earlier jobs' published outputs (`runs/<job-id>/...`). Its last job
+verifies the chain (below). Commit and push a script before running it, so the jobs run the commit that records it.
+Published outputs are read-only, as are data manifests.
+
+### Verifying runs
+
+Inputs are given by path; each stage records what it read, with sha256, in its outputs (an export's `meta`,
+`embeddings.pt`'s `meta`, a probe's `report.json`). `python -m protossl_rad.tools.verify_runs <run dirs>` then checks
+every output in them: each recorded input must be one of the given outputs (found by sha256, also when the stage read
+a node-local copy) or still at its path with that sha256 (the chain's starting points), and each data manifest must
+still have the recorded provenance.json sha256, with data.csv and the used label set's files matching it. Checking
+every output's direct inputs checks the chain end to end. It needs no GPU and runs as a job or in the dev container.
 
 `slurm/submit.sh [sbatch options...] -- <command>` runs a command at the current pushed commit, from a clean clone
 with its own env under `~/protossl-rad-run/commits/<sha>/` (`PROTOSSL_RAD_RUN_ROOT`). Logs are copied to

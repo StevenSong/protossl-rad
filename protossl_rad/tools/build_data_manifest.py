@@ -372,7 +372,7 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str]):
     os.rename(tmp, out)
     print(json.dumps(stats["images"], indent=2))
     print(f"built {out}: {len(table)} images, image set sha256 {provenance['image_set_sha256']}")
-    print(f"provenance.json sha256 (the pin): {hashlib.sha256(data).hexdigest()}")
+    print(f"provenance.json sha256 (the manifest's identity, recorded by runs): {hashlib.sha256(data).hexdigest()}")
 
 
 def verify(args: argparse.Namespace, dataset_paths: dict[str, str]):

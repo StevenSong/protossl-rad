@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The data manifests the next runs pin, each built at this commit and then checked by a verify job: mcr-v2 (recipe
-# pretrain: CheXpert+, MIMIC-CXR and ReXGradient with LaB-RAG's CheXbert report labels) and brax-v1 (recipe brax).
-# mcr-v2 builds and verifies on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. Each build
-# log ends with its provenance.json sha256, the pin the other experiments set. A build refuses to overwrite an
-# existing manifest, so submit this once.
+# The data manifests the experiments read, each built at this commit and then re-derived by a verify job: mcr-v2
+# (recipe pretrain: CheXpert+, MIMIC-CXR and ReXGradient with LaB-RAG's CheXbert report labels) and brax-v1 (recipe
+# brax). mcr-v2 builds and verifies on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A
+# build refuses to overwrite an existing manifest, so submit this once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

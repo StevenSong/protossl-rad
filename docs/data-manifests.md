@@ -168,7 +168,7 @@ so the recorded commit is the code that ran: `experiments/build-data-manifests.s
 followed by a verify job.
 
 The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
-headers), which exists on nvl03. It prints `provenance.json`'s sha256, which is what runs pin.
+headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.
 
 `build_data_manifest verify <manifest> --dataset ...` checks a manifest from any later commit. It:
 
@@ -180,15 +180,15 @@ headers), which exists on nvl03. It prints `provenance.json`'s sha256, which is 
 ```python
 from protossl_rad.datasets.cxr import make_manifest_dataset, open_data_manifest
 
-manifest = open_data_manifest(path, sha256)  # path + provenance.json sha256 come from the run's config
+manifest = open_data_manifest(path)  # manifest.sha256: its provenance.json's, what runs record
 common = dict(dataset_paths=dataset_paths, split="train")
 images_only = make_manifest_dataset(manifest, **common)  # ProtoSSL MCR: no label file is read
 labelled = make_manifest_dataset(manifest, **common, label_set="chexbert14")  # SupProto MCR
 ```
 
-The trainer takes `--data-manifest DIR --data-manifest-sha256 SHA --labels NAME --dataset NAME ROOT ...`. Its exports
-record the manifest, its sha256, the image set sha256, and the label set's name, identity (`label_set_id`, the sha256
-of its entry) and encoding. A stage that starts from a labelled bank checks that the bank was labelled on the same
+The trainer takes `--data-manifest DIR --labels NAME --dataset NAME ROOT ...`. Its exports record the manifest, its
+sha256, the image set sha256, and the label set's name, identity (`label_set_id`, the sha256 of its entry) and
+encoding. A stage that starts from a labelled bank checks that the bank was labelled on the same
 image set, label set, label subset and training subset. Exports from before data manifests record only
 `label_set_images_sha256`, which is checked as the image set.
 

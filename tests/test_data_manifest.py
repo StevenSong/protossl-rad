@@ -138,11 +138,11 @@ def write_images(root: Path, rows: list[dict]):
 
 @pytest.fixture
 def manifest(tmp_path):
-    sha = write_manifest(tmp_path / "manifest", MIMIC + REX)
+    write_manifest(tmp_path / "manifest", MIMIC + REX)
     roots = {"mimic-cxr": tmp_path / "mimic", "rexgradient": tmp_path / "rex"}
     write_images(roots["mimic-cxr"], MIMIC)
     write_images(roots["rexgradient"], REX)
-    return open_data_manifest(str(tmp_path / "manifest"), sha), {k: str(v) for k, v in roots.items()}
+    return open_data_manifest(str(tmp_path / "manifest")), {k: str(v) for k, v in roots.items()}
 
 
 def test_data_table_canonical_and_round_trip(tmp_path):
@@ -204,18 +204,14 @@ def test_open_data_manifest(manifest):
     assert len(m.label_set_id("toy")) == 64
     with pytest.raises(ValueError, match="has no label set"):
         m.label_set("chexbert14")
-    with pytest.raises(ValueError, match="expected"):
-        open_data_manifest(m.root, "0" * 64)
-    with pytest.raises(ValueError, match="opened by its provenance.json sha256"):
-        open_data_manifest(m.root, None)
 
 
 def test_open_data_manifest_checks_data_csv(tmp_path):
     root = tmp_path / "m"
-    sha = write_manifest(root, MIMIC)
+    write_manifest(root, MIMIC)
     (root / DATA_FILE).write_bytes(data_table_bytes(pd.DataFrame(MIMIC[1:])))
     with pytest.raises(ValueError, match="checksum in its provenance"):
-        open_data_manifest(str(root), sha)
+        open_data_manifest(str(root))
 
 
 @pytest.mark.parametrize(
@@ -236,7 +232,7 @@ def test_open_data_manifest_checks_provenance(tmp_path, changes, match):
     data = json.dumps({**provenance, **changes}).encode()
     (root / PROVENANCE_FILE).write_bytes(data)
     with pytest.raises(ValueError, match=match):
-        open_data_manifest(str(root), hashlib.sha256(data).hexdigest())
+        open_data_manifest(str(root))
 
 
 def toy_entry(**changes) -> dict:
@@ -273,28 +269,28 @@ def toy_entry(**changes) -> dict:
     ],
 )
 def test_open_data_manifest_checks_label_sets(tmp_path, entry, match):
-    sha = write_manifest(tmp_path / "m", MIMIC, label_sets={"bad": entry})
+    write_manifest(tmp_path / "m", MIMIC, label_sets={"bad": entry})
     with pytest.raises(ValueError, match=match):
-        open_data_manifest(str(tmp_path / "m"), sha)
+        open_data_manifest(str(tmp_path / "m"))
 
 
 def test_encoding_coding_must_match(tmp_path, monkeypatch):
     monkeypatch.setitem(_manifest_labels.CODINGS, "binary", (1.0, 0.0))
-    sha = write_manifest(tmp_path / "m", MIMIC, label_sets={"bad": toy_entry(coding="binary")})
+    write_manifest(tmp_path / "m", MIMIC, label_sets={"bad": toy_entry(coding="binary")})
     with pytest.raises(ValueError, match="doesn't read binary labels"):
-        open_data_manifest(str(tmp_path / "m"), sha)
+        open_data_manifest(str(tmp_path / "m"))
 
 
 def test_downstream_manifest_lists_only_downstream_datasets(tmp_path, monkeypatch):
     brax = [dict(r, dataset="brax") for r in MIMIC]
-    sha = write_manifest(tmp_path / "brax", brax, role="downstream", label_sets={})
-    assert open_data_manifest(str(tmp_path / "brax"), sha).datasets == ["brax"]
-    sha = write_manifest(tmp_path / "pre", brax, role="pretrain", label_sets={})
+    write_manifest(tmp_path / "brax", brax, role="downstream", label_sets={})
+    assert open_data_manifest(str(tmp_path / "brax")).datasets == ["brax"]
+    write_manifest(tmp_path / "pre", brax, role="pretrain", label_sets={})
     with pytest.raises(ValueError, match="a pretrain manifest can't list"):
-        open_data_manifest(str(tmp_path / "pre"), sha)
+        open_data_manifest(str(tmp_path / "pre"))
     monkeypatch.setattr(_data_manifest, "DOWNSTREAM_DATASETS", [])
     with pytest.raises(ValueError, match="a downstream manifest can't list"):
-        open_data_manifest(str(tmp_path / "brax"), file_sha256(tmp_path / "brax" / PROVENANCE_FILE))
+        open_data_manifest(str(tmp_path / "brax"))
 
 
 def load(manifest, name="mimic-cxr", split="train", **kwargs):
@@ -360,7 +356,7 @@ def test_manifest_dataset_needs_labels_for_every_image(tmp_path):
     provenance["label_sets"]["toy"]["datasets"]["mimic-cxr"]["files"][rel] = file_sha256(root / rel)
     data = json.dumps(provenance).encode()
     (root / PROVENANCE_FILE).write_bytes(data)
-    m = open_data_manifest(str(root), hashlib.sha256(data).hexdigest())
+    m = open_data_manifest(str(root))
     with pytest.raises(ValueError, match="no labels for 1 mimic-cxr images"):
         ManifestCXRDataset(manifest=m, name="mimic-cxr", dataset_path="/m", split="train", label_set="toy")
 

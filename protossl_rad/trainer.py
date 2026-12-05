@@ -7,16 +7,16 @@
     compute-embeddings             a bank's image-level activations on train / val / test -> embeddings.pt
 
     python -m protossl_rad.trainer --pipeline-stage <stage> --output-dir <empty dir> \\
-        --pretrained-weights <weights> --pretrained-weights-sha256 <sha256> <data> [stage options]
+        --pretrained-weights <weights> <data> [stage options]
 
-<data> is a data manifest and one of its label sets: --data-manifest <dir> --data-manifest-sha256 <its provenance.json
-sha256> --labels <label set> and --dataset NAME ROOT for each of its datasets (a pretrain manifest: upstream, a
-downstream one: downstream). Every stage but
-compute-embeddings writes its model as protossl_export.pth, the next stage's --pretrained-weights. Frozen transfer
-(pila from a ProtoSSL MCR export, rila from a projected SupProto MCR export) is learn-prototype-assignments ->
-project-prototypes-supervised -> compute-embeddings -> protossl_rad.tools.probe_embeddings (slurm/ila.sh).
-learn-prototypes-supervised and project-prototypes-supervised run under DDP (one srun task per GPU on one node, or
-torchrun); the other stages on one process.
+<data> is a data manifest and one of its label sets: --data-manifest <dir> --labels <label set> and --dataset NAME ROOT
+for each of its datasets (a pretrain manifest: upstream, a downstream one: downstream). Every stage records the sha256
+of its weights and of the manifest's provenance.json in its outputs, which protossl_rad.tools.verify_runs checks
+later. Every stage but compute-embeddings writes its model as protossl_export.pth, the next stage's
+--pretrained-weights. Frozen transfer (pila from a ProtoSSL MCR export, rila from a projected SupProto MCR export) is
+learn-prototype-assignments -> project-prototypes-supervised -> compute-embeddings ->
+protossl_rad.tools.probe_embeddings (slurm/ila.sh). learn-prototypes-supervised and project-prototypes-supervised run
+under DDP (one srun task per GPU on one node, or torchrun); the other stages on one process.
 """
 
 import argparse
@@ -63,6 +63,8 @@ DINOV2_VITB14 = {
     "interpolate_antialias": False,
     "interpolate_offset": 0.1,
 }
+# the only backbone weights that aren't an export: checked, being a third-party release
+DINOV2_VITB14_SHA256 = "0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73"
 DINOV2_PREPROCESSING = {"image_size": IMAGE_SIZE, "mean": list(RAD_DINO_MEAN), "std": list(RAD_DINO_STD)}
 # 14 labels x 147 = 2058 prototypes, the nearest multiple of 14 to ProtoSSL MCR's 2048
 SUPPROTO_PROTOTYPES_PER_LABEL = 147
@@ -106,7 +108,7 @@ class Data:
 
     def __init__(self, args: argparse.Namespace):
         self.paths = dict(args.dataset)
-        self.manifest = open_data_manifest(args.data_manifest, args.data_manifest_sha256)
+        self.manifest = open_data_manifest(args.data_manifest)
         if sorted(self.paths) != self.manifest.datasets:
             raise ValueError(
                 f"{args.data_manifest} lists {self.manifest.datasets}, --dataset gave {sorted(self.paths)}"
@@ -198,7 +200,7 @@ def _provenance(args: argparse.Namespace, data: Data) -> dict:
     return {
         "pipeline_stage": args.pipeline_stage,
         "pretrained_weights": os.path.abspath(args.pretrained_weights),
-        "pretrained_weights_sha256": args.pretrained_weights_sha256,
+        "pretrained_weights_sha256": file_sha256(args.pretrained_weights),
         **data.provenance,
         "commit": os.environ.get("PROTOSSL_RAD_COMMIT"),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
@@ -296,6 +298,10 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
         vit_config, preprocessing = info["vit"], info["preprocessing"]
         meta["source_meta"] = info["meta"]
     else:
+        if meta["pretrained_weights_sha256"] != DINOV2_VITB14_SHA256:
+            raise ValueError(
+                f"{args.pretrained_weights} is neither an export nor the released dinov2_vitb14_pretrain.pth"
+            )
         backbone = VisionTransformer(**DINOV2_VITB14)
         state = torch.load(args.pretrained_weights, map_location="cpu", weights_only=True)
         backbone.load_state_dict(state, strict=True)
@@ -453,9 +459,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
         help="full path: DINOv2 backbone weights (learn-prototypes-supervised) or a protossl-vit-v1 export",
     )
-    parser.add_argument("--pretrained-weights-sha256", required=True)
     parser.add_argument("--data-manifest", required=True, help="full path to the data manifest directory")
-    parser.add_argument("--data-manifest-sha256", required=True, help="sha256 of its provenance.json")
     parser.add_argument("--labels", required=True, help="the data manifest's label set to use")
     parser.add_argument(
         "--dataset",
@@ -522,8 +526,6 @@ def main(argv: list[str] | None = None) -> None:
     if rank == 0 and os.path.isdir(args.output_dir) and os.listdir(args.output_dir):
         raise FileExistsError(f"{args.output_dir} is not empty")
     os.makedirs(args.output_dir, exist_ok=True)
-    if file_sha256(args.pretrained_weights) != args.pretrained_weights_sha256:
-        raise ValueError(f"{args.pretrained_weights} doesn't have sha256 {args.pretrained_weights_sha256}")
     RUN[args.pipeline_stage](args, Data(args), device)
     if dist.is_initialized():
         dist.destroy_process_group()

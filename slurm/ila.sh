@@ -4,24 +4,23 @@
 # linear probe (protossl_rad.tools.probe_embeddings). Each stage reads the previous stage's export. Run it through
 # slurm/submit.sh:
 #
-#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <exp-name> <export> <export sha256> \
-#     --data-manifest <downstream data manifest> --data-manifest-sha256 <its provenance.json sha256> \
-#     --labels <label set> --dataset <downstream dataset> <its root> \
+#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <exp-name> <export> \
+#     --data-manifest <downstream data manifest> --labels <label set> --dataset <downstream dataset> <its root> \
 #     [other trainer options, e.g. --train-subset 256, --n-prototypes-per-label 14]
 #
 # <exp-name> names the experiment (as ProtoSSL's: pila from a ProtoSSL MCR export, rila from a projected SupProto MCR
 # export). The stages run in node-local ~/protossl-rad-run/runs/<job-id>/<exp-name>/<stage>/; when the job ends, every
 # file they wrote is published to PROTOSSL_RAD_SHARED_ROOT/runs/<job-id>/<exp-name>/<stage>/ (probe/: report.json,
-# probs.pt).
+# probs.pt), read-only.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
   { echo "run through slurm/submit.sh (needs a Slurm job and slurm/job.sh's env)" >&2; exit 1; }
-usage="usage: slurm/ila.sh <exp-name> <export> <export sha256> <trainer options, without --pipeline-stage,
-  --output-dir, --pretrained-weights>"
-(($# >= 3)) || { echo "$usage" >&2; exit 1; }
-exp=$1 weights=$2 sha=$3
-shift 3
+usage="usage: slurm/ila.sh <exp-name> <export> <trainer options, without --pipeline-stage, --output-dir,
+  --pretrained-weights>"
+(($# >= 2)) || { echo "$usage" >&2; exit 1; }
+exp=$1 weights=$2
+shift 2
 [[ $exp =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "bad exp-name $exp" >&2; exit 1; }
 ((${SLURM_GPUS_ON_NODE:-0} == 1 && SLURM_NTASKS == 1)) ||
   { echo "1 GPU, 1 task: --gres=gpu:1 (got ${SLURM_GPUS_ON_NODE:-0} GPUs, $SLURM_NTASKS tasks)" >&2; exit 1; }
@@ -34,9 +33,10 @@ export OMP_NUM_THREADS=$((SLURM_CPUS_PER_TASK / 2)) OPENBLAS_NUM_THREADS=$((SLUR
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 mkdir -p "$out"
 
-publish() { # src, stage/name: one copy, visible only once complete
+publish() { # src, stage/name: one read-only copy, visible only once complete
   mkdir -p "$dest/${2%/*}"
   cp "$1" "$dest/${2%/*}/.${2##*/}.tmp"
+  chmod a-w "$dest/${2%/*}/.${2##*/}.tmp"
   mv "$dest/${2%/*}/.${2##*/}.tmp" "$dest/$2"
   echo "published $dest/$2"
 }
@@ -50,22 +50,15 @@ publish_outputs() {
 }
 trap publish_outputs EXIT
 
-stage() { # stage, its weights, their sha256, trainer options
-  local name=$1 w=$2 s=$3
-  shift 3
+stage() { # stage, its weights, trainer options
+  local name=$1 w=$2
+  shift 2
   echo "$exp $name from $w"
-  python -m protossl_rad.trainer --pipeline-stage "$name" --output-dir "$out/$name" \
-    --pretrained-weights "$w" --pretrained-weights-sha256 "$s" "$@"
-}
-next() { # the stage's export and its sha256
-  local export=$out/$1/protossl_export.pth
-  echo "$export" "$(sha256sum "$export" | cut -d' ' -f1)"
+  python -m protossl_rad.trainer --pipeline-stage "$name" --output-dir "$out/$name" --pretrained-weights "$w" "$@"
 }
 
-stage learn-prototype-assignments "$weights" "$sha" "$@"
-read -r weights sha < <(next learn-prototype-assignments)
-stage project-prototypes-supervised "$weights" "$sha" "$@"
-read -r weights sha < <(next project-prototypes-supervised)
-stage compute-embeddings "$weights" "$sha" "$@"
+stage learn-prototype-assignments "$weights" "$@"
+stage project-prototypes-supervised "$out/learn-prototype-assignments/protossl_export.pth" "$@"
+stage compute-embeddings "$out/project-prototypes-supervised/protossl_export.pth" "$@"
 python -m protossl_rad.tools.probe_embeddings --prototype-embeddings "$out/compute-embeddings/embeddings.pt" \
   --output-path "$out/probe" --device cuda

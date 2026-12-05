@@ -1,5 +1,6 @@
-import hashlib
 import json
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -23,7 +24,7 @@ from protossl_rad.downstream import assigned_supproto, preprocessing_transform
 from protossl_rad.models import VisionTransformer, load_pretrained, make_export
 from protossl_rad.prototypes import PrototypeBank
 from protossl_rad.supproto import TIE_TOLERANCE
-from protossl_rad.tools import probe_embeddings
+from protossl_rad.tools import probe_embeddings, verify_runs
 
 VIT = {"img_size": 56, "patch_size": 14, "embed_dim": 32, "depth": 2, "num_heads": 4, "layerscale": 1e-5}
 PREPROCESSING = {"image_size": 56, "mean": [0.5] * 3, "std": [0.25] * 3}
@@ -99,14 +100,10 @@ def write_toy_manifest(root, images, name, role, unknown, label_set="toy"):
         },
         "files": {DATA_FILE: file_sha256(root / DATA_FILE), rel: file_sha256(root / rel)},
     }
-    data = json.dumps(provenance).encode()
-    (root / PROVENANCE_FILE).write_bytes(data)
-    sha = hashlib.sha256(data).hexdigest()
+    (root / PROVENANCE_FILE).write_text(json.dumps(provenance))
     return [
         "--data-manifest",
         str(root),
-        "--data-manifest-sha256",
-        sha,
         "--labels",
         label_set,
         "--dataset",
@@ -144,7 +141,7 @@ def toy_pretrain(toy_env, tmp_path):
 def toy_split(data, split):
     args = trainer.parse_args(
         ["--pipeline-stage", "compute-embeddings", "--output-dir", "x"]
-        + ["--pretrained-weights", "w", "--pretrained-weights-sha256", "s", *data]
+        + ["--pretrained-weights", "w", *data]
     )
     return trainer.Data(args).split(split, preprocessing_transform(PREPROCESSING)).datasets[0]
 
@@ -170,7 +167,6 @@ def make_source_export(path, n_prototypes=12, meta=None):
 
 
 def stage(name, out, weights, data, *extra):
-    weights, sha = weights
     trainer.main(
         [
             "--pipeline-stage",
@@ -178,9 +174,7 @@ def stage(name, out, weights, data, *extra):
             "--output-dir",
             str(out),
             "--pretrained-weights",
-            weights,
-            "--pretrained-weights-sha256",
-            sha,
+            weights[0],
             *data,
             *COMMON,
             *extra,
@@ -215,7 +209,8 @@ def test_ila_stages_end_to_end(tmp_path, toy_downstream):
     assert meta["label_names"] == LABELS and meta["n_prototypes_per_label"] == 2 and meta["projected"] is False
     assert meta["pretrained_weights_sha256"] == source[1] and meta["source_meta"] == {"objective": "toy"}
     assert meta["datasets"] == {DOWNSTREAM: toy_downstream[-1]} and meta["label_set"] == "toy"
-    assert meta["data_manifest_sha256"] == toy_downstream[3] and meta["label_encoding"] == "test-uncertain-unknown"
+    assert meta["data_manifest_sha256"] == file_sha256(f"{toy_downstream[1]}/{PROVENANCE_FILE}")
+    assert meta["label_encoding"] == "test-uncertain-unknown"
     assert [m["event"] for m in read_metrics(tmp_path / "assign")] == ["start", "assign"]
 
     # project-prototypes-supervised: each prototype onto a train image positive for its label (the unknown label of
@@ -270,8 +265,6 @@ def test_ila_stages_end_to_end(tmp_path, toy_downstream):
 
 def test_stages_check_their_inputs(tmp_path, toy_downstream):
     source = make_source_export(tmp_path / "source.pth")
-    with pytest.raises(ValueError, match="sha256"):
-        stage("compute-embeddings", tmp_path / "a", (source[0], "0" * 64), toy_downstream)
     with pytest.raises(ValueError, match="no label-specific bank"):
         stage("project-prototypes-supervised", tmp_path / "b", source, toy_downstream)
     with pytest.raises(ValueError, match="downstream dataset"):
@@ -309,8 +302,6 @@ def learn_from(weights, out, data, *extra):
             str(out),
             "--pretrained-weights",
             weights[0],
-            "--pretrained-weights-sha256",
-            weights[1],
             *data,
             *COMMON,
             *extra,
@@ -423,3 +414,61 @@ def test_stages_check_the_bank_was_labelled_on_the_same_data(tmp_path, toy_downs
     )
     with pytest.raises(ValueError, match="image_set_sha256"):
         stage("project-prototypes-supervised", tmp_path / "e", other, toy_downstream)
+
+
+def test_learn_prototypes_supervised_takes_only_released_dinov2_weights(tmp_path, toy_pretrain):
+    path = tmp_path / "backbone.pth"
+    torch.save(VisionTransformer(**VIT).state_dict(), path)
+    with pytest.raises(ValueError, match="neither an export nor the released"):
+        learn_from((str(path), None), tmp_path / "learn", toy_pretrain)
+
+
+def test_verify_runs(tmp_path, toy_downstream, capsys):
+    # an ila chain run in node-local directories, then published elsewhere (as slurm/ila.sh does)
+    source = make_source_export(tmp_path / "source.pth")
+    local = tmp_path / "local"
+    assigned = stage(
+        "learn-prototype-assignments", local / "assign", source, toy_downstream, "--n-prototypes-per-label", "2"
+    )
+    projected = stage("project-prototypes-supervised", local / "project", assigned, toy_downstream)
+    stage("compute-embeddings", local / "embed", projected, toy_downstream)
+    embeddings = str(local / "embed" / "embeddings.pt")
+    probe_embeddings.main(["--prototype-embeddings", embeddings, "--output-path", str(local / "probe"), "--n-boot", "5"])
+    published = tmp_path / "published"
+    shutil.copytree(local, published)
+    shutil.rmtree(local)
+    capsys.readouterr()
+
+    # each recorded input is a given output (by sha256, not by its node-local path) or the file still at its path
+    assert verify_runs.verify([str(published)]) == []
+    out = capsys.readouterr().out
+    assert out.count("unchanged at its path") == 1  # the source export, the chain's starting point
+    for name in ["assign/protossl_export.pth", "project/protossl_export.pth", "embed/embeddings.pt"]:
+        assert f"= {published / name}" in out
+    assert out.count("label set toy's files unchanged") == 3
+
+    # one run without the rest of its chain: its input isn't at its node-local path any more
+    problems = verify_runs.verify([str(published / "project")])
+    assert len(problems) == 1 and "is gone" in problems[0]
+
+    # a changed starting point
+    shutil.copy(source[0], tmp_path / "source.bak")
+    make_source_export(tmp_path / "source.pth", n_prototypes=10)
+    problems = verify_runs.verify([str(published)])
+    assert len(problems) == 1 and "source.pth has sha256" in problems[0]
+    shutil.copy(tmp_path / "source.bak", source[0])
+    assert verify_runs.verify([str(published)]) == []
+
+    # a changed label file of the manifest, then a changed manifest: every stage that read it fails
+    manifest = Path(toy_downstream[1])
+    labels = manifest / "sources" / DOWNSTREAM / "labels.csv"
+    labels.write_text(labels.read_text() + "\n")
+    problems = verify_runs.verify([str(published)])
+    assert len(problems) == 3 and all("differs from the label file" in p for p in problems)
+    provenance = json.loads((manifest / PROVENANCE_FILE).read_text())
+    provenance["files"]["sources/x.csv"] = "0" * 64
+    (manifest / PROVENANCE_FILE).write_text(json.dumps(provenance))
+    problems = verify_runs.verify([str(published)])
+    assert len(problems) == 3 and all("provenance.json has sha256" in p for p in problems)
+    with pytest.raises(SystemExit):
+        verify_runs.main([str(published)])

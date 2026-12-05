@@ -10,9 +10,9 @@ directory, built and verified by `protossl_rad.tools.build_data_manifest` (see d
     <root>/provenance.json  role, label sets (`_manifest_labels`), rules, inputs, code version, counts, checksums of
                             every other file
 
-A run pins the sha256 of provenance.json (`open_data_manifest`), which holds the checksum of every file the manifest
-refers to, and checks the files it reads. Labels stay raw (as their source codes them): the code at the run's commit
-reads and encodes them, by the reader and encoding the label set names.
+Its identity is the sha256 of provenance.json, which holds the checksum of every file the manifest refers to: a run
+records it (`open_data_manifest`) and checks the files it reads. Labels stay raw (as their source codes them): the code
+at the run's commit reads and encodes them, by the reader and encoding the label set names.
 """
 
 import hashlib
@@ -139,14 +139,14 @@ def parse_provenance(data: bytes, root: str | Path) -> dict:
 
 
 def read_provenance(root: str | Path) -> dict:
-    # unpinned, for inspecting and verifying a manifest; runs use `open_data_manifest`
+    # for inspecting and verifying a manifest; runs use `open_data_manifest`
     return parse_provenance((Path(root) / PROVENANCE_FILE).read_bytes(), root)
 
 
 @dataclass(frozen=True, eq=False)
 class DataManifest:
     root: str
-    sha256: str  # of provenance.json, what runs pin and record
+    sha256: str  # of provenance.json, the manifest's identity, what runs record
     role: str  # pretrain or downstream
     datasets: list[str]  # the datasets it lists, sorted
     image_set_sha256: str  # its images' identity (IMAGE_SET_COLUMNS)
@@ -168,18 +168,14 @@ class DataManifest:
         return label_set_id(self.label_set(name))
 
 
-def open_data_manifest(root: str, sha256: str) -> DataManifest:
+def open_data_manifest(root: str) -> DataManifest:
     """
-    checks data.csv, not the label files: a dataset checks those of the label set it reads (`ManifestCXRDataset`)
+    checks data.csv against provenance.json, not the label files: a dataset checks those of the label set it reads
+    (`ManifestCXRDataset`)
     :param root: full path to the data manifest directory
-    :param sha256: the checksum of its provenance.json, as recorded by the run's config
     """
-    if not sha256:
-        raise ValueError("a data manifest is opened by its provenance.json sha256")
     data = (Path(root) / PROVENANCE_FILE).read_bytes()
     actual = hashlib.sha256(data).hexdigest()
-    if actual != sha256:
-        raise ValueError(f"{root}/{PROVENANCE_FILE} has sha256 {actual}, expected {sha256}")
     provenance = parse_provenance(data, root)
     data_file = Path(root) / DATA_FILE
     if file_sha256(data_file) != provenance["files"][DATA_FILE]:

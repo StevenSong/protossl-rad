@@ -4,16 +4,16 @@
 #
 #   slurm/submit.sh -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh \
 #     --pipeline-stage learn-prototypes-supervised \
-#     --data-manifest <data manifest dir> --data-manifest-sha256 <its provenance.json sha256> --labels chexbert14 \
+#     --data-manifest <data manifest dir> --labels chexbert14 \
 #     --dataset chexpertplus <root> --dataset mimic-cxr <root> --dataset rexgradient <root> \
-#     --pretrained-weights <dinov2_vitb14_pretrain.pth> --pretrained-weights-sha256 <sha256> [other trainer options]
+#     --pretrained-weights <dinov2_vitb14_pretrain.pth> [other trainer options]
 #
 # project-prototypes-supervised runs the same way on fewer GPUs if wanted; the other stages take 1 GPU, 1 task
 # (--gres=gpu:1). One node only: the multi-node rail setup (one-rail GRES + NCCL_IB_HCA, or device reversal on whole
 # nodes) of dinov2-protossl's slurm/train.sh isn't ported, and ProtoSSL MCR ran on one node. --output-dir is set here:
 # node-local ~/protossl-rad-run/runs/<job-id>/<stage>/. When the job ends, every file the stage wrote (and on a
-# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published to
-# PROTOSSL_RAD_SHARED_ROOT/runs/<job-id>/<stage>/.
+# collective timeout, every rank's NCCL flight recorder dump; the Python stacks are in the job log) is published,
+# read-only, to PROTOSSL_RAD_SHARED_ROOT/runs/<job-id>/<stage>/.
 set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
@@ -57,9 +57,10 @@ mkdir -p "$out" "$traces"
 echo "$stage: $SLURM_NTASKS GPUs, output_dir $out"
 
 dest=$shared/runs/$SLURM_JOB_ID/$stage
-publish() { # src, name: one copy, visible only once complete
+publish() { # src, name: one read-only copy, visible only once complete
   mkdir -p "$dest"
   cp "$1" "$dest/.$2.tmp"
+  chmod a-w "$dest/.$2.tmp"
   mv "$dest/.$2.tmp" "$dest/$2"
   echo "published $dest/$2"
 }

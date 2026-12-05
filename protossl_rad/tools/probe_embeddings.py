@@ -14,6 +14,7 @@ import os
 
 import torch
 
+from protossl_rad.datasets import file_sha256
 from protossl_rad.downstream import PROBE_C, probe
 
 
@@ -49,10 +50,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     report = {
         "prototype_embeddings": os.path.abspath(args.prototype_embeddings),
+        "prototype_embeddings_sha256": file_sha256(args.prototype_embeddings),
         "label_names": data["label_names"],
         "n_images": {p: len(data[p]["labels"]) for p in parts},
         "embeddings_meta": data["meta"],
         "commit": os.environ.get("PROTOSSL_RAD_COMMIT"),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         **report,
     }
     os.makedirs(args.output_path, exist_ok=True)
