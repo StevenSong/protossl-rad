@@ -6,9 +6,10 @@
 # own push predates the renumbering), over mcr-v2's training images with label set chexbert14, on one node's 4 GPUs.
 # Each transfer is one 1-GPU slurm/ila.sh chain per training set (learn-prototype-assignments, 14 per label ->
 # project-prototypes-supervised -> compute-embeddings -> linear probe): the full train split and ProtoSSL's nested
-# data subsets 8192 ... 256, with val and test whole in every job. Last, verify_runs checks every output against the
-# inputs it recorded. Needs mcr-v2 and brax-v1 (experiments/data-manifests.sh). Check each projection record's
-# source_reproduced (the tie tolerance under bf16).
+# data subsets 4096 ... 256, with val and test whole in every job (brax-v1's subset 8192 is left out: on a log-2 axis
+# it's next to the full 9,574). Last, verify_runs checks every output against the inputs it recorded. Needs mcr-v2
+# and brax-v1 (experiments/data-manifests.sh). Check each projection record's source_reproduced (the tie tolerance
+# under bf16).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,7 +29,7 @@ p=$(s -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh --pipeline-stage 
 ids="project $p"
 dep=":$p"
 runs="$SHARED/runs/$p"
-for n in full 8192 4096 2048 1024 512 256; do
+for n in full 4096 2048 1024 512 256; do
   subset=""
   [ $n = full ] || subset="--train-subset $n"
   a=$(s --gres=gpu:1 -- slurm/ila.sh pila-brax-$n $PROTOSSL_MCR $BRAX $subset)
