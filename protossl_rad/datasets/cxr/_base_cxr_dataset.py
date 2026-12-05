@@ -18,6 +18,15 @@ REQUIRED_COLUMNS = ["image_id", "patient_id", "study_id", "split", "view_raw", "
 SIZE_COLUMNS = ["width", "height"]
 
 
+def with_ids(df: pd.DataFrame) -> pd.DataFrame:
+    # every image of a dataset (all splits and views, so the ids don't depend on the selection), sorted by image_id:
+    # sample_id = its position, source_id = its patient's position among the sorted patient ids
+    df = df.sort_values("image_id").reset_index(drop=True)
+    df["sample_id"] = np.arange(len(df))
+    df["source_id"] = pd.factorize(df["patient_id"], sort=True)[0]
+    return df
+
+
 class BaseCXRDataset(Dataset, ABC):
     name: str  # cache subdirectory
     report_labels_dataset: str | None = None  # the report label export's name for this dataset, if it has labels
@@ -87,9 +96,7 @@ class BaseCXRDataset(Dataset, ABC):
         if not full_df["image_id"].is_unique:
             raise ValueError(f"image_id is not unique in {self.name} metadata")
 
-        full_df = full_df.sort_values("image_id").reset_index(drop=True)
-        full_df["sample_id"] = np.arange(len(full_df))
-        full_df["source_id"] = pd.factorize(full_df["patient_id"], sort=True)[0]
+        full_df = with_ids(full_df)
         full_df["view"] = full_df["view_raw"].map(canonical_view)
         has_size = set(SIZE_COLUMNS) <= set(full_df.columns)
         if has_size:
@@ -136,14 +143,38 @@ class BaseCXRDataset(Dataset, ABC):
                 f"{len(dropped)} {self.name} {split} images of {image_manifest} are excluded by the views, "
                 f"min_short_edge or report label filters, e.g. {dropped[:5]}"
             )
-        self._df = df
         self.labels = None
         self.label_names = None
         if report_labels is not None:
             self.label_names = list(CHEXBERT_LABELS)
             labels = encode_report_labels(report_labels).loc[df["study_id"]]
             self.labels = torch.tensor(labels.to_numpy(), dtype=torch.long)
+        self._load(
+            df=df,
+            dataset_path=dataset_path,
+            split=split,
+            transform=transform,
+            as_rgb=as_rgb,
+            use_cache=use_cache,
+            build_cache=build_cache,
+            reader=reader,
+        )
 
+    def _load(
+        self,
+        *,  # enforce kwargs
+        df: pd.DataFrame,
+        dataset_path: str,
+        split: SPLIT_T,
+        transform: Callable | None,
+        as_rgb: bool,
+        use_cache: bool,
+        build_cache: bool,
+        reader: SourceReader = read_cxr_image,
+    ):
+        # the selected images (rows with sample_id and source_id, see `with_ids`), from a source dataset's metadata
+        # (`_setup`) or a data manifest (`ManifestCXRDataset`)
+        self._df = df
         self.source_ids = torch.tensor(df["source_id"].to_numpy())
         self.sample_ids = torch.tensor(df["sample_id"].to_numpy())
         self.transform = transform

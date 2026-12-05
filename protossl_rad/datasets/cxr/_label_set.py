@@ -10,23 +10,16 @@ Runs that must see the same images open the same label set (checked by the image
 `image_manifest`, plus `report_labels_paths` when they use the labels.
 """
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from ._data_manifest import file_sha256
 
 LABEL_SET_FORMAT = "protossl-rad-label-set-v1"
 IMAGES_FILE = "images.csv"
 PROVENANCE_FILE = "provenance.json"
 EXPORT_DIR = "export"
-
-
-def file_sha256(path: str | Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 24), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def read_provenance(root: str | Path) -> dict:

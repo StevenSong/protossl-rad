@@ -9,6 +9,15 @@ from ._brax_dataset import BraxDataset
 from ._chexpert_dataset import ChexpertDataset
 from ._chexpertplus_dataset import ChexpertPlusDataset
 from ._cxr_image_io import read_cxr_image, to_uint8_gray
+from ._data_manifest import (
+    DATA_COLUMNS,
+    DOWNSTREAM_DATASETS,
+    PRETRAIN_DATASETS,
+    DataManifest,
+    ManifestCXRDataset,
+    make_manifest_dataset,
+    open_data_manifest,
+)
 from ._image_manifest import MANIFEST_COLUMNS, read_image_manifest
 from ._label_set import LabelSet, open_label_set
 from ._mimic_cxr_dataset import MimicCXRDataset
@@ -22,10 +31,6 @@ DATASETS: dict[str, Type[BaseCXRDataset]] = {
     "mimic-cxr": MimicCXRDataset,
     "rexgradient": RexGradientDataset,
 }
-# used for self-supervised pretraining, downstream datasets must never be added here
-PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient"]
-# downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
-DOWNSTREAM_DATASETS: list[str] = ["brax"]
 # pretraining defaults: frontal views only, and drop images smaller than a 518px global crop (only ReXGradient has
 # such images, MIMIC-CXR and CheXpert+ are all >= 695px)
 PRETRAIN_VIEWS: tuple[VIEW_T, ...] = ("frontal",)
