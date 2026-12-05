@@ -29,7 +29,16 @@ class ToyDownstream(torch.utils.data.Dataset):
     name = "toy-downstream"
 
     def __init__(
-        self, *, dataset_path, split, views=None, transform=None, unknown=True, label_subset=None, train_subset=None
+        self,
+        *,
+        dataset_path,
+        split,
+        views=None,
+        transform=None,
+        unknown=True,
+        label_subset=None,
+        train_subset=None,
+        build_cache=False,
     ):
         n, seed = SPLITS[split]
         gen = torch.Generator().manual_seed(seed)

@@ -110,3 +110,40 @@ def test_metadata_build_disabled_raises_on_miss(tmp_path, monkeypatch):
     os.utime(source, (0, 0))  # the source changed
     with metadata_build_disabled(), pytest.raises(FileNotFoundError):
         load_cached_metadata(name=NAME, build_fn=build_fn, source_files=[str(source)])
+
+
+def test_concurrent_builders_take_turns(toy):
+    # a second builder waits for the first (the build lock), then builds only what is still missing
+    import threading
+
+    src, root = toy
+    missing = [os.path.join(root, f"p{i}/img{i}.png") for i in (1, 2)]
+    for path in missing:
+        os.remove(path)
+    done = threading.Event()
+
+    def build():
+        _image_cache.load_cached_images(
+            name=NAME,
+            dataset_path=src,
+            split="train",
+            rel_paths=REL_PATHS,
+            reader=read_cxr_image,
+            build_cache=True,
+            num_workers=1,
+        )
+        done.set()
+
+    with _image_cache.build_lock(root):  # the first builder
+        thread = threading.Thread(target=build)
+        thread.start()
+        assert not done.wait(1.0)  # waiting for the lock
+        for path in missing:  # what the first builder writes
+            Image.fromarray(np.zeros((5, 5), dtype=np.uint8)).save(path)
+    thread.join(30)
+    assert done.is_set()
+    for path in missing:  # left as the first builder wrote them
+        with Image.open(path) as im:
+            assert im.size == (5, 5)
+    report = check(src, n_sample=0)
+    assert report.ok and not report.extra  # the lock file isn't an extra

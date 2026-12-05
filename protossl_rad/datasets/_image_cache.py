@@ -1,7 +1,9 @@
+import fcntl
 import hashlib
 import os
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from multiprocessing import Pool
 
@@ -62,6 +64,9 @@ def build_image_cache(
     num_workers: int,
 ):
     todo = [(s, d, reader) for s, d in zip(src_paths, cache_paths) if not os.path.exists(d)]
+    if not todo:  # e.g. built by another process while this one waited for the build lock
+        print("All images already cached")
+        return
     print(f"Caching {len(todo)} images with {num_workers} workers")
     failures = []
     with Pool(num_workers) as pool:
@@ -105,6 +110,27 @@ class CachedImages:
         return self.shape[0]
 
 
+# in each cache root: builders of that root take turns (flock), so concurrent jobs on a node build it once
+BUILD_LOCK = ".build.lock"
+
+
+@contextmanager
+def build_lock(root: str) -> Iterator[None]:
+    # an exclusive flock on root/BUILD_LOCK, released when the process exits, also if it is killed. the cache dir must
+    # be node-local (the default ~/.cache): flock over NFS is unreliable
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, BUILD_LOCK), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"Waiting for another process building the cache under {root}")
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def default_cache_workers() -> int:
     # half the CPUs: of the node, or in a Slurm job its --cpus-per-task share (Slurm doesn't confine jobs, so the
     # node's count would take other jobs' CPUs)
@@ -145,12 +171,14 @@ def load_cached_images(
                     f"{n_missing}/{len(cache_paths)} images of {name} are not cached under {root}, build the "
                     f"cache first (see protossl_rad.tools, e.g. cache_cxr_images) or pass build_cache=True"
                 )
-            build_image_cache(
-                src_paths=src_paths,
-                cache_paths=cache_paths,
-                reader=reader,
-                num_workers=num_workers or default_cache_workers(),
-            )
+            with build_lock(root):
+                # builds only what is still missing: another process may have built it while this one waited
+                build_image_cache(
+                    src_paths=src_paths,
+                    cache_paths=cache_paths,
+                    reader=reader,
+                    num_workers=num_workers or default_cache_workers(),
+                )
         # the marker only speeds up later inits, so a read-only cache (e.g. a shared mount) is fine
         try:
             os.makedirs(root, exist_ok=True)
@@ -209,7 +237,8 @@ def check_image_cache(
 ) -> CacheReport:
     """Check the cache of the given images is complete and current: every image is cached, no partial files are
     left, and a random sample of `n_sample` cached images equals a fresh preprocess of the source (catches
-    preprocessing changes made without bumping CACHE_VERSION). Ignores and never writes completeness markers."""
+    preprocessing changes made without bumping CACHE_VERSION). Ignores and never writes completeness markers or the
+    build lock."""
     root = get_cache_root(name)
     expected = {os.path.splitext(p)[0] + ".png": p for p in rel_paths}
     report = CacheReport(name=name, root=root, n_expected=len(expected))
@@ -223,7 +252,7 @@ def check_image_cache(
                 sizes[rel] = os.stat(path).st_size
             elif fn.endswith(".tmp.png"):
                 report.tmp_files.append(rel)
-            elif not (dirpath == root and fn.startswith("_complete_")):
+            elif not (dirpath == root and (fn.startswith("_complete_") or fn == BUILD_LOCK)):
                 report.extra.append(rel)
     report.missing = sorted(set(expected) - set(sizes))
     report.tmp_files.sort()

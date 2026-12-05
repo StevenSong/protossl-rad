@@ -148,14 +148,22 @@ class Data:
             }
 
     def split(self, split: str, transform) -> ConcatDataset:
+        # images missing from this node's cache are built first, by one process at a time (the cache's build lock):
+        # no cache preflight per node, concurrent jobs and ranks wait for the first builder
         if self.upstream:
-            data = make_pretrain_dataset(split=split, transform=transform, **self.common)
+            data = make_pretrain_dataset(split=split, transform=transform, build_cache=True, **self.common)
         else:
             subset = {} if self.label_subset is None else {"label_subset": self.label_subset}
             if split == "train" and self.train_subset is not None:
                 subset["train_subset"] = self.train_subset
             dataset = make_dataset(
-                self.name, dataset_path=self.root, split=split, views=PRETRAIN_VIEWS, transform=transform, **subset
+                self.name,
+                dataset_path=self.root,
+                split=split,
+                views=PRETRAIN_VIEWS,
+                transform=transform,
+                build_cache=True,
+                **subset,
             )
             data = ConcatDataset([dataset])
         for d in data.datasets:
