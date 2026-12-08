@@ -78,13 +78,15 @@ no fine-tuning:
    on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
 
 `slurm/ila.sh` chains them in one 1-GPU job, each a stage run, the probe's (`report.json`, `probs.pt`) named
-linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX):
+linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; `google-four-findings-transfer.sh`,
+`vindr-transfer.sh` and `padchest-transfer.sh` on the full train splits of the image-labelled sets):
 
     slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <dataset>/<experiment> <seed> <protossl-vit-v1 export> \
         --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
-        [--train-subset N]
+        [--label-release <name> <its root>] [--train-subset N]
  Downstream datasets go in
-`protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX so far), each with a data manifest recipe.
+`protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,
+PadChest), each with a data manifest recipe (docs/data-manifests.md).
 
 ### Matching after a projection
 

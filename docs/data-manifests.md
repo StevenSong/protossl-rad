@@ -253,8 +253,8 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 5. makes the files read-only and publishes the directory with a single rename
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
-so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2 and brax-v1, each
-followed by a verify job.
+so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, brax-v1,
+google-four-findings-v1, vindr-v1 and padchest-v1, each followed by a verify job, and skips those already built.
 
 The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.
