@@ -291,7 +291,10 @@ included. So they don't depend on the split or the subset.
   conventions and clinical context, not only the image. Prefer image-grounded labels (e.g. VinDr-CXR, the CheXpert
   radiologist val/test sets) for evaluation.
 - RAD-DINO was pretrained on BRAX and ChestX-ray14, so a RAD-DINO baseline on either is contaminated.
-- PadChest's Projection is occasionally wrong: one of 56 images inspected was a lateral marked PA (no DICOM
-  ViewPosition; 11,170 of the kept images have none).
+- PadChest's view metadata is occasionally wrong, accepted as noise. A view classifier trained on PadChest's
+  DICOM-tagged images (ImageNet DINOv2 features, logistic regression) flagged 267 kept images; by eye about 105 of
+  them are laterals marked frontal (0.4%; most have no DICOM ViewPosition, about 18 have a PA / AP one) and 15-25 are
+  no usable chest film (blank, cropped, shoulder films, rotated). 671 kept images are of children under 10 (PadChest
+  flags 58 as pediatric). None are excluded.
 - VinDr-CXR's training labels are noisy: the 3 readers often disagree (Atelectasis: 187 images marked by any reader,
   62 by a majority).
