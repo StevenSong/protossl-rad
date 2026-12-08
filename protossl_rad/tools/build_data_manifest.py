@@ -22,6 +22,9 @@ recipes:
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
                         training images split into train and val; label sets vindr-overlap and vindr-non-overlap =
                         the radiologists' image labels (training images: majority of 3 readers)
+  padchest              PadChest (role downstream): the physician-labelled frontal images >= 518 px, ProtoSSL's
+                        stratified patient split; label sets padchest-overlap and padchest-non-overlap = the release
+                        table's labels
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -51,7 +54,14 @@ import sklearn
 import protossl_rad
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import DATASETS, PRETRAIN_MIN_SHORT_EDGE, PRETRAIN_VIEWS, make_dataset
-from protossl_rad.datasets.cxr import _brax_dataset, _chestxray14_dataset, _data_manifest, _splits, _vindr_dataset
+from protossl_rad.datasets.cxr import (
+    _brax_dataset,
+    _chestxray14_dataset,
+    _data_manifest,
+    _padchest_dataset,
+    _splits,
+    _vindr_dataset,
+)
 from protossl_rad.datasets.cxr._data_manifest import (
     DATA_COLUMNS,
     DATA_FILE,
@@ -385,11 +395,61 @@ class VindrRecipe(DownstreamRecipe):
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
+class PadchestRecipe(DownstreamRecipe):
+    name = dataset = "padchest"
+    metadata = (_padchest_dataset.METADATA_FILE,)
+
+    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+        m = _padchest_dataset
+        path = dataset_paths[self.dataset]
+        table = m.derive_padchest_images(
+            path, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE
+        ).assign(dataset=self.dataset)
+        source = {
+            "root": "dataset",
+            "path": m.METADATA_FILE,
+            "reader": "padchest-labels",
+            "reader_args": {},
+            "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
+        }
+        entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        label_sets = {
+            "padchest-overlap": {"label_names": list(m.OVERLAP), **entry},
+            "padchest-non-overlap": {"label_names": list(m.NON_OVERLAP), **entry},
+        }
+        rules = {
+            "images": f"MethodLabel {m.METHOD} (labelled by physicians from the reports, not by PadChest's RNN)",
+            "views": list(PRETRAIN_VIEWS),
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (PNG headers)",
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the kept images",
+                "classes": "the labels of both label sets, age bins (study year - birth year), sex; per patient the "
+                "max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": None,
+            "val_test": "all kept images of each patient",
+            "labels": {
+                "raw": "1 when the term is in the image's label list (terms stripped of whitespace), else 0",
+                "selection": ">= 185 physician-labelled frontal images; PadChest's own names",
+                "overlap": "covered by a CheXpert label (mention phrases; 3 borderline semantic matches); "
+                "PadChest label -> CheXpert label",
+                "overlap_mapping": m.OVERLAP,
+                "non_overlap": "not covered by any CheXpert label",
+                "excluded": "pseudonodule and tuberculosis sequelae (literal phrase matches only)",
+            },
+        }
+        return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
 RECIPES = {
     "pretrain": PretrainRecipe(),
     "brax": BraxRecipe(),
     "google-four-findings": GoogleFourFindingsRecipe(),
     "vindr": VindrRecipe(),
+    "padchest": PadchestRecipe(),
 }
 
 

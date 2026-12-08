@@ -1,0 +1,133 @@
+import ast
+from collections.abc import Sequence
+from pathlib import Path
+
+import pandas as pd
+
+from ...defines import VIEW_T, canonical_view
+from .._utils import read_image_sizes
+from ._splits import demographic_classes, stratified_group_splits
+
+# PadChest (Bustos et al., Med Image Anal 2020): one row per image in METADATA_FILE, images at <root>/images/<ImageID>
+# (16-bit PNG, display-windowed over the full range). labels per image from its report's sentences (UMLS-based
+# terms, a Python list literal per image), either by physicians ("MethodLabel" Physician) or by PadChest's RNN
+# trained on those (RNN_model). only the physician-labelled images are used: no labeller-model noise, although
+# still labels read from reports. "Projection" is the view (PA, AP, AP_horizontal = frontal). read by the data
+# manifest recipe only (protossl_rad.tools.build_data_manifest), runs read the manifest
+METADATA_FILE = "PADCHEST_chest_x_ray_images_labels_160K_01.02.19.csv.gz"
+METHOD = "Physician"
+# PadChest's own label names (>= 185 physician-labelled frontal images each). overlap: covered by a label of the
+# pretraining label set (the CheXpert label it maps to): by the CheXpert labeller's mention phrases, or semantically
+# for the borderline ones; non-overlap: not covered. a literal phrase match isn't enough: pseudonodule ("nodule") and
+# tuberculosis sequelae ("tube") are in neither. the no_finding phrases (copd, emphysema, kyphosis, ...) only clear
+# No Finding, they don't cover a label
+OVERLAP = {
+    "normal": "No Finding",
+    "cardiomegaly": "Cardiomegaly",
+    "interstitial pattern": "Lung Opacity",
+    "pleural effusion": "Pleural Effusion",
+    "pneumonia": "Pneumonia",
+    "apical pleural thickening": "Pleural Other",
+    "infiltrates": "Lung Opacity",
+    "laminar atelectasis": "Atelectasis",
+    "increased density": "Lung Opacity",
+    "callus rib fracture": "Fracture",
+    "atelectasis": "Atelectasis",
+    "nodule": "Lung Lesion",
+    "consolidation": "Consolidation",
+    # borderline: no mention phrase matches, but the finding is close to the CheXpert label
+    "vascular hilar enlargement": "Edema / Enlarged Cardiomediastinum (borderline)",
+    "calcified granuloma": "Lung Lesion (borderline)",
+    "vertebral anterior compression": "Fracture (borderline)",
+    "pacemaker": "Support Devices",
+    "NSG tube": "Support Devices",
+    "endotracheal tube": "Support Devices",
+    "central venous catheter via jugular vein": "Support Devices",
+}
+NON_OVERLAP = [
+    "COPD signs",
+    "aortic elongation",
+    "scoliosis",
+    "vertebral degenerative changes",
+    "air trapping",
+    "aortic atheromatosis",
+    "kyphosis",
+    "hemidiaphragm elevation",
+    "hiatal hernia",
+    "bronchiectasis",
+    "emphysema",
+    "goiter",
+]
+# no official split: as BRAX (see `_brax_dataset`), patients split 50 / 10 / 40 by ProtoSSL's PTB-XL stratifier on
+# the labels of both label sets, age bins and sex
+SPLIT_FRACTIONS = {"train": 0.5, "val": 0.1, "test": 0.4}
+SPLIT_SEED = 0
+
+
+def _image_ids(image_id: pd.Series) -> pd.Series:
+    return image_id.str.removesuffix(".png")
+
+
+def read_padchest_labels(path: str) -> pd.DataFrame:
+    """
+    PadChest's labels, a data manifest label set reader (`_manifest_labels`): each image's list of label terms,
+    stripped of surrounding whitespace (the table has e.g. " pleural effusion"), empty terms dropped
+    :param path: full path to the release's METADATA_FILE
+    :returns: one row per image (image_id index), a column per term: 1 listed / 0 not listed; blank for the images
+        without a label list
+    """
+    raw = pd.read_csv(path, usecols=["ImageID", "Labels"], dtype=str)
+    terms = raw["Labels"].map(lambda s: None if pd.isna(s) else sorted({t.strip() for t in ast.literal_eval(s)} - {""}))
+    listed = terms.explode().dropna()
+    labels = pd.crosstab(listed.index, listed.to_numpy()).clip(upper=1)
+    labels = labels.reindex(range(len(raw)), fill_value=0).astype(float)
+    labels[terms.isna().to_numpy()] = float("nan")
+    return labels.set_axis(_image_ids(raw["ImageID"]).rename("image_id")).rename_axis(columns=None)
+
+
+def read_padchest_images(dataset_path: str) -> pd.DataFrame:
+    # one row per image of METADATA_FILE: image_id, patient_id, study_id, view_raw (Projection), view, rel_path, age
+    # (years at the study: study year - birth year), sex, method (MethodLabel)
+    raw = pd.read_csv(Path(dataset_path) / METADATA_FILE, dtype=str, keep_default_na=False, na_values=[""])
+    birth = pd.to_numeric(raw["PatientBirth"], errors="raise")
+    df = pd.DataFrame(
+        {
+            "image_id": _image_ids(raw["ImageID"]),
+            "patient_id": raw["PatientID"],
+            "study_id": raw["StudyID"],
+            "view_raw": raw["Projection"].fillna(""),
+            "rel_path": "images/" + raw["ImageID"],
+            "age": raw["StudyDate_DICOM"].str[:4].astype(int) - birth,
+            "sex": raw["PatientSex_DICOM"],
+            "method": raw["MethodLabel"],
+        }
+    )
+    df["view"] = df["view_raw"].map(canonical_view)
+    assert df["image_id"].is_unique
+    return df
+
+
+def derive_padchest_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_edge: int) -> pd.DataFrame:
+    """
+    the images of a PadChest data manifest: the physician-labelled images of the views with a short edge >=
+    min_short_edge (PNG headers), split by patient (`SPLIT_FRACTIONS`). every label of OVERLAP and NON_OVERLAP has a
+    positive in every split
+    :returns: one row per image, the data manifest's DATA_COLUMNS
+    """
+    images = read_padchest_images(dataset_path)
+    images = images[(images["method"] == METHOD) & images["view"].isin(views)].reset_index(drop=True)
+    images["width"], images["height"] = read_image_sizes(
+        [str(Path(dataset_path) / p) for p in images["rel_path"]], desc="Reading padchest image sizes"
+    )
+    images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
+    used = list(OVERLAP) + NON_OVERLAP
+    labels = read_padchest_labels(str(Path(dataset_path) / METADATA_FILE))
+    positives = (labels.loc[images["image_id"], used] == 1).set_axis(images.index)
+    classes = pd.concat([positives, demographic_classes(images["age"], images["sex"])], axis=1)
+    splits = stratified_group_splits(classes, images["patient_id"], SPLIT_FRACTIONS, seed=SPLIT_SEED)
+    images["split"] = images["patient_id"].map(splits)
+    per_split = positives.groupby(images["split"]).sum()
+    if not (per_split > 0).all(axis=None) or len(per_split) != len(SPLIT_FRACTIONS):
+        raise ValueError(f"a label has no positive in some split:\n{per_split}")
+    images["train_subset"] = pd.NA
+    return images

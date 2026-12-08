@@ -61,7 +61,7 @@ IMAGE_SET_COLUMNS = ["dataset", "image_id", "study_id", "split"]
 # used for self-supervised pretraining, downstream datasets must never be added here
 PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient"]
 # downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
-DOWNSTREAM_DATASETS: list[str] = ["brax", "chestx-ray14", "vindr-cxr"]
+DOWNSTREAM_DATASETS: list[str] = ["brax", "chestx-ray14", "vindr-cxr", "padchest"]
 
 
 def role_datasets(role: str) -> list[str]:

@@ -33,7 +33,7 @@ data, so the MIMIC DUA applies: never copy them to a public repo or an external 
 
 | column | meaning |
 |---|---|
-| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`, `chestx-ray14`, `vindr-cxr`), also its image cache directory |
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`, `chestx-ray14`, `vindr-cxr`, `padchest`), also its image cache directory |
 | `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
 | `split` | `train`, `val` or `test` |
 | `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
@@ -77,6 +77,7 @@ label sets of one manifest.
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
 | `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
+| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert label release; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (label release `nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
@@ -209,6 +210,37 @@ JPEG 2000, which needs the `dicom` extra.
 Counts: 13,496 / 1,504 / 3,000 images. Train has 37 Rib fracture and 52 Pneumothorax positives. Val is thin for some
 labels: Rib fracture 4, Atelectasis 6, Pneumothorax 6, Mediastinal shift 8.
 
+### padchest
+
+PadChest (Bustos et al., Med Image Anal 2020) labels each image with terms from its report's sentences: either
+physicians or PadChest's RNN (trained on the physicians' labels) assigned them. Only the 26,432 physician-labelled
+frontal images (Projection PA, AP or AP_horizontal) are used, which avoids labeller-model noise. They are still labels
+read from reports, not from images. Terms are stripped of surrounding whitespace (the table has e.g.
+`' pleural effusion'`). An image is positive for a term when the term is in its list (the reader `padchest-labels`).
+
+As for BRAX, patients are split 50 / 10 / 40 by ProtoSSL's stratifier. The classes are the labels of both label
+sets, 20-year age bins (study year − birth year) and sex. Val and test keep all of a patient's kept images. The
+16-bit PNGs span the full 16-bit range (display-windowed), so they are scaled linearly to 8 bits like ReXGradient's.
+
+Both label sets keep PadChest's own names and include only terms with ≥ 185 of these images:
+
+- `padchest-overlap` (20): terms a CheXpert label covers. 13 match the CheXpert labeller's mention phrases:
+  normal, cardiomegaly, interstitial pattern, pleural effusion, pneumonia, apical pleural thickening, infiltrates,
+  laminar atelectasis, increased density, callus rib fracture, atelectasis, nodule, consolidation. 3 are borderline,
+  close to a CheXpert label although no phrase matches: vascular hilar enlargement (Edema / Enlarged
+  Cardiomediastinum), calcified granuloma (Lung Lesion), vertebral anterior compression (Fracture). 4 are Support
+  Devices: pacemaker, NSG tube, endotracheal tube, central venous catheter via jugular vein.
+- `padchest-non-overlap` (12): terms no CheXpert label covers: COPD signs, aortic elongation, scoliosis, vertebral
+  degenerative changes, air trapping, aortic atheromatosis, kyphosis, hemidiaphragm elevation, hiatal hernia,
+  bronchiectasis, emphysema, goiter.
+
+The CheXpert labeller's `no_finding` phrases (copd, emphysema, kyphosis, granuloma, hernia, ...) only clear No
+Finding and set no label, so they don't count as overlap. Two literal phrase matches are in neither set:
+pseudonodule ("nodule") and tuberculosis sequelae ("tube").
+
+Counts: 13,217 / 2,634 / 10,581 images (12,116 / 2,426 / 9,697 patients). The smallest test counts are goiter 74
+and emphysema 94 (non-overlap), and consolidation 100 (overlap).
+
 ## Building and verifying
 
 `build_data_manifest build`:
@@ -259,5 +291,7 @@ included. So they don't depend on the split or the subset.
   conventions and clinical context, not only the image. Prefer image-grounded labels (e.g. VinDr-CXR, the CheXpert
   radiologist val/test sets) for evaluation.
 - RAD-DINO was pretrained on BRAX and ChestX-ray14, so a RAD-DINO baseline on either is contaminated.
+- PadChest's Projection is occasionally wrong: one of 56 images inspected was a lateral marked PA (no DICOM
+  ViewPosition; 11,170 of the kept images have none).
 - VinDr-CXR's training labels are noisy: the 3 readers often disagree (Atelectasis: 187 images marked by any reader,
   62 by a majority).
