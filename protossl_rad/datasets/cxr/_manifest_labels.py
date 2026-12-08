@@ -35,6 +35,7 @@ from ...defines import UNKNOWN_LABEL
 from .._utils import file_sha256
 from ._brax_dataset import read_brax_labels
 from ._chestxray14_dataset import read_google_four_findings
+from ._vindr_dataset import read_vindr_labels
 from ._report_labels import build_report_labels
 
 
@@ -50,6 +51,7 @@ READERS = {
     "labrag-report-labels": read_labrag_report_labels,
     "brax-spreadsheet": read_brax_labels,
     "google-four-findings": read_google_four_findings,
+    "vindr-majority": read_vindr_labels,
 }
 # coding name -> its raw values besides blank (NaN). binary: 1 positive, 0 negative (image labels read by radiologists)
 CODINGS = {"chexbert": (1.0, 0.0, -1.0), "binary": (1.0, 0.0)}

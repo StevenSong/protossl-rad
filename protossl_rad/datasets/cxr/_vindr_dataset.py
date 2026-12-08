@@ -1,0 +1,114 @@
+from multiprocessing.pool import ThreadPool
+from pathlib import Path
+
+import pandas as pd
+from tqdm import tqdm
+
+from ._splits import stratified_group_splits
+
+# VinDr-CXR (PhysioNet): 18,000 adult postero-anterior CXRs as DICOM, <root>/{train,test}/<image_id>.dicom, with image
+# labels by radiologists who read the images: in train each image by 3 of 17 radiologists independently (one row per
+# reader), in test by the consensus of 5. the DICOMs keep no patient id, view or study tag (de-identification), so
+# each image is its own patient and study; all are PA by the release's data filtering (Nguyen et al., Sci Data 2022)
+# ("only valid PA-view CXRs of adults were retained"), a frontal view without a raw view tag. age and sex are missing
+# for many images, so splits stratify on labels only. read by the data manifest recipe only
+# (protossl_rad.tools.build_data_manifest), runs read the manifest
+LABELS_DIR = "annotations"
+# official split -> its image label file in LABELS_DIR
+LABEL_FILES = {"train": "image_labels_train.csv", "test": "image_labels_test.csv"}
+READERS_PER_TRAIN_IMAGE = 3
+# a training image is positive for a label when at least this many of its readers marked it (the test set's labels
+# are a consensus already)
+MAJORITY = 2
+# VinDr's own label names. overlap: covered by the CheXpert labeller's mention phrases (which CheXbert imitates), i.e.
+# by a label of the pretraining label set (the CheXpert label it maps to); non-overlap: not covered. labels with < 10
+# test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung cavity) and the catch-alls
+# (Other lesion, Other disease(s)) are in neither
+OVERLAP = {
+    "No finding": "No Finding",
+    "Cardiomegaly": "Cardiomegaly",
+    "Pneumonia": "Pneumonia",
+    "ILD": "Lung Opacity",
+    "Pulmonary fibrosis": "Pleural Other",
+    "Nodule/Mass": "Lung Lesion",
+    "Lung tumor": "Lung Lesion",
+    "Pleural thickening": "Pleural Other",
+    "Pleural effusion": "Pleural Effusion",
+    "Consolidation": "Consolidation",
+    "Atelectasis": "Atelectasis",
+    "Lung Opacity": "Lung Opacity",
+    "Infiltration": "Lung Opacity",
+    "Pneumothorax": "Pneumothorax",
+    "Rib fracture": "Fracture",
+}
+# Aortic enlargement is borderline (Enlarged Cardiomediastinum's "contour"), counted as non-overlap
+NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis", "Mediastinal shift"]
+# the official test set is the test split, the official training images are split into train and val by ProtoSSL's
+# stratifier on the labels of both label sets (majority positives)
+TRAIN_VAL_FRACTIONS = {"train": 0.9, "val": 0.1}
+SPLIT_SEED = 0
+
+
+def read_vindr_labels(path: str) -> pd.DataFrame:
+    """
+    VinDr's image labels, a data manifest label set reader (`_manifest_labels`): a training image is positive when
+    >= MAJORITY of its READERS_PER_TRAIN_IMAGE readers marked the label, a test image is its consensus label
+    :param path: full path to the release's LABELS_DIR
+    :returns: one row per image (image_id index), a column per label of either file (train's "Other diseases" is test's
+        "Other disease", each blank in the other split): 1 positive / 0 negative
+    """
+    train = pd.read_csv(Path(path) / LABEL_FILES["train"], dtype={"image_id": str, "rad_id": str})
+    test = pd.read_csv(Path(path) / LABEL_FILES["test"], dtype={"image_id": str})
+    for name, df in (("train", train), ("test", test)):
+        values = df.drop(columns=["image_id", "rad_id"], errors="ignore")
+        if not values.isin([0, 1]).all(axis=None):
+            raise ValueError(f"{LABEL_FILES[name]} has label values other than 0 / 1")
+    readers = train.groupby("image_id")["rad_id"].nunique()
+    if (readers != READERS_PER_TRAIN_IMAGE).any() or train.duplicated(["image_id", "rad_id"]).any():
+        raise ValueError(f"{LABEL_FILES['train']} doesn't have {READERS_PER_TRAIN_IMAGE} readers per image")
+    votes = train.drop(columns="rad_id").groupby("image_id").sum()
+    majority = (votes >= MAJORITY).astype(float)
+    if not test["image_id"].is_unique or majority.index.isin(test["image_id"]).any():
+        raise ValueError(f"{LABEL_FILES['test']} lists an image twice or a training image")
+    return pd.concat([majority, test.set_index("image_id").astype(float)]).rename_axis("image_id")
+
+
+def _dicom_size(path: str) -> tuple[int, int]:
+    import pydicom
+
+    ds = pydicom.dcmread(path, stop_before_pixels=True, specific_tags=["Rows", "Columns"])
+    return int(ds.Columns), int(ds.Rows)
+
+
+def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFrame:
+    """
+    the images of a VinDr-CXR data manifest: every labelled image with a short edge >= min_short_edge (DICOM
+    Rows / Columns), test = the official test set, the official training images split into train and val. every label
+    of OVERLAP and NON_OVERLAP has a positive in every split
+    :returns: one row per image, the data manifest's DATA_COLUMNS
+    """
+    labels_dir = Path(dataset_path) / LABELS_DIR
+    frames = []
+    for split, rel in LABEL_FILES.items():
+        ids = pd.read_csv(labels_dir / rel, dtype={"image_id": str}, usecols=["image_id"])["image_id"].unique()
+        rel_paths = [f"{split}/{i}.dicom" for i in ids]
+        frames.append(pd.DataFrame({"image_id": ids, "official": split, "rel_path": rel_paths}))
+    images = pd.concat(frames, ignore_index=True)
+    images["patient_id"] = images["study_id"] = images["image_id"]
+    images["view_raw"], images["view"] = "", "frontal"
+    with ThreadPool(64) as pool:
+        paths = [str(Path(dataset_path) / p) for p in images["rel_path"]]
+        sizes = list(tqdm(pool.imap(_dicom_size, paths, chunksize=64), total=len(paths), desc="Reading vindr sizes"))
+    images["width"], images["height"] = zip(*sizes)
+    images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
+    used = list(OVERLAP) + NON_OVERLAP
+    positives = (read_vindr_labels(str(labels_dir)).loc[images["image_id"], used] == 1).set_axis(images.index)
+    images["split"] = "test"
+    dev = images[images["official"] == "train"]
+    splits = stratified_group_splits(positives.loc[dev.index], dev["image_id"], TRAIN_VAL_FRACTIONS, seed=SPLIT_SEED)
+    images.loc[dev.index, "split"] = dev["image_id"].map(splits)
+    per_split = positives.groupby(images["split"]).sum()
+    if not (per_split > 0).all(axis=None) or len(per_split) != 3:
+        raise ValueError(f"a label has no positive in some split:\n{per_split}")
+    images["train_subset"] = pd.NA
+    return images

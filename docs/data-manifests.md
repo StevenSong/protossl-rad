@@ -33,7 +33,7 @@ data, so the MIMIC DUA applies: never copy them to a public repo or an external 
 
 | column | meaning |
 |---|---|
-| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`, `chestx-ray14`), also its image cache directory |
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`, `chestx-ray14`, `vindr-cxr`), also its image cache directory |
 | `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
 | `split` | `train`, `val` or `test` |
 | `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
@@ -76,6 +76,7 @@ label sets of one manifest.
 |---|---|---|---|
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
+| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert label release; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (label release `nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
@@ -175,6 +176,39 @@ Counts: 2,173 / 241 / 1,962 images (710 / 125 / 860 patients). The view mix diff
 validation set is 88% AP, its test set 57%. Test positives: fracture 72, pneumothorax 195, airspace opacity 1,135,
 nodule or mass 295. Val has few (fracture 7, pneumothorax 5).
 
+### vindr
+
+VinDr-CXR (Nguyen et al., Sci Data 2022) has 18,000 adult PA chest X-rays as DICOM, with image labels by
+radiologists who read the images: each training image by 3 of 17 radiologists independently, each test image by the
+consensus of 5. A training image is positive for a label when at least 2 of its 3 readers marked it (the reader
+`vindr-majority`). The test labels are used as released.
+
+The DICOMs keep no patient id, study or view tag, so each image is its own patient and study, and every image is
+frontal by the release's data filtering ("only valid PA-view CXRs of adults were retained"). Age and sex are missing
+for many images, so the split stratifies on the labels only. The test split is the official test set. The official
+training images are split 90 / 10 into train and val by ProtoSSL's stratifier, on the majority positives of both
+label sets' labels.
+
+The label sets keep VinDr's own label names and split them by whether the pretraining labels cover them:
+
+- `vindr-overlap` (15): the labels the CheXpert labeller's mention phrases cover, which CheXbert imitates. The rules
+  record which CheXpert label each maps to: No finding, Cardiomegaly, Pneumonia, ILD (Lung Opacity), Pulmonary
+  fibrosis (Pleural Other), Nodule/Mass and Lung tumor (Lung Lesion), Pleural thickening (Pleural Other), Pleural
+  effusion, Consolidation, Atelectasis, Lung Opacity, Infiltration (Lung Opacity), Pneumothorax, Rib fracture
+  (Fracture).
+- `vindr-non-overlap` (4): Aortic enlargement, Calcification, Tuberculosis, Mediastinal shift. Aortic enlargement is
+  borderline: "contour" is one of Enlarged Cardiomediastinum's phrases.
+
+Labels with fewer than 10 test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung
+cavity) and the catch-alls Other lesion and Other disease(s) are in neither set.
+
+The images are decoded by `read_dicom_image` into the image cache: the modality rescale, then the file's linear VOI
+window if it has one (97% do), else min-max over the image, with MONOCHROME1 inverted. About a third of the files are
+JPEG 2000, which needs the `dicom` extra.
+
+Counts: 13,496 / 1,504 / 3,000 images. Train has 37 Rib fracture and 52 Pneumothorax positives. Val is thin for some
+labels: Rib fracture 4, Atelectasis 6, Pneumothorax 6, Mediastinal shift 8.
+
 ## Building and verifying
 
 `build_data_manifest build`:
@@ -225,3 +259,5 @@ included. So they don't depend on the split or the subset.
   conventions and clinical context, not only the image. Prefer image-grounded labels (e.g. VinDr-CXR, the CheXpert
   radiologist val/test sets) for evaluation.
 - RAD-DINO was pretrained on BRAX and ChestX-ray14, so a RAD-DINO baseline on either is contaminated.
+- VinDr-CXR's training labels are noisy: the 3 readers often disagree (Atelectasis: 187 images marked by any reader,
+  62 by a majority).

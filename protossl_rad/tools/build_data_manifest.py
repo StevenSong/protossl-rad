@@ -19,6 +19,9 @@ recipes:
   google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert label release (label release
                         nih-google-labels), test = Google's test set, Google's validation patients split into train
                         and val; label set google-four-findings = Google's adjudicated labels
+  vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
+                        training images split into train and val; label sets vindr-overlap and vindr-non-overlap =
+                        the radiologists' image labels (training images: majority of 3 readers)
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -48,7 +51,7 @@ import sklearn
 import protossl_rad
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import DATASETS, PRETRAIN_MIN_SHORT_EDGE, PRETRAIN_VIEWS, make_dataset
-from protossl_rad.datasets.cxr import _brax_dataset, _chestxray14_dataset, _data_manifest, _splits
+from protossl_rad.datasets.cxr import _brax_dataset, _chestxray14_dataset, _data_manifest, _splits, _vindr_dataset
 from protossl_rad.datasets.cxr._data_manifest import (
     DATA_COLUMNS,
     DATA_FILE,
@@ -336,10 +339,57 @@ class GoogleFourFindingsRecipe(DownstreamRecipe):
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
+class VindrRecipe(DownstreamRecipe):
+    name = "vindr"
+    dataset = "vindr-cxr"
+    metadata = tuple(f"{_vindr_dataset.LABELS_DIR}/{f}" for f in _vindr_dataset.LABEL_FILES.values())
+
+    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+        m = _vindr_dataset
+        path = dataset_paths[self.dataset]
+        table = m.derive_vindr_images(path, min_short_edge=PRETRAIN_MIN_SHORT_EDGE).assign(dataset=self.dataset)
+        source = {
+            "root": "dataset",
+            "path": m.LABELS_DIR,
+            "reader": "vindr-majority",
+            "reader_args": {},
+            "files": {rel: file_sha256(Path(path) / rel) for rel in self.metadata},
+        }
+        entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        label_sets = {
+            "vindr-overlap": {"label_names": list(m.OVERLAP), **entry},
+            "vindr-non-overlap": {"label_names": list(m.NON_OVERLAP), **entry},
+        }
+        rules = {
+            "images": "every image of the label files; each image is its own patient and study (no patient id kept)",
+            "views": "all frontal (PA by the release's data filtering, the DICOMs keep no view tag)",
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (DICOM Rows / Columns)",
+            "split": {
+                "test": "the official test set",
+                "train_val": "the official training images, by ProtoSSL's PTB-XL stratifier (_splits.stratify_groups)",
+                "classes": "the labels of both label sets (majority positives)",
+                "fractions": m.TRAIN_VAL_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+            },
+            "train_subsets": None,
+            "labels": {
+                "train": f"positive when >= {m.MAJORITY} of the image's {m.READERS_PER_TRAIN_IMAGE} readers marked it",
+                "test": "the consensus label",
+                "overlap": "covered by the CheXpert labeller's mention phrases; VinDr label -> CheXpert label",
+                "overlap_mapping": m.OVERLAP,
+                "non_overlap": "not covered (Aortic enlargement borderline: Enlarged Cardiomediastinum's 'contour')",
+                "dropped": "< 10 test positives, and the catch-alls Other lesion / Other disease(s)",
+            },
+            "image_reader": "_cxr_image_io.read_dicom_image (decoded into the image cache)",
+        }
+        return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
 RECIPES = {
     "pretrain": PretrainRecipe(),
     "brax": BraxRecipe(),
     "google-four-findings": GoogleFourFindingsRecipe(),
+    "vindr": VindrRecipe(),
 }
 
 
