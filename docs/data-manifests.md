@@ -33,7 +33,7 @@ data, so the MIMIC DUA applies: never copy them to a public repo or an external 
 
 | column | meaning |
 |---|---|
-| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`), also its image cache directory |
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `brax`, `chestx-ray14`), also its image cache directory |
 | `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
 | `split` | `train`, `val` or `test` |
 | `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
@@ -53,13 +53,17 @@ a named entry in `provenance.json`'s `label_sets`:
 |---|---|
 | `label_names` | the labels, in order |
 | `key` | the `data.csv` column the label rows are keyed by (`study_id` or `image_id`) |
-| `coding` | the raw values; `chexbert` is 1 positive, 0 negative, -1 uncertain, blank not mentioned |
-| `encoding` | the rule from raw values to targets, e.g. `chexbert-uncertain-negative` (positive → 1, else 0) |
-| `datasets` | per dataset: `root` (`manifest` or `dataset`), `path`, `reader`, `reader_args`, `files` (path → sha256) |
+| `coding` | the raw values; `chexbert` is 1 positive, 0 negative, -1 uncertain, blank not mentioned; `binary` is 1 positive, 0 negative |
+| `encoding` | the rule from raw values to targets, e.g. `chexbert-uncertain-negative` (positive → 1, else 0), `binary` (1 → 1, 0 → 0, blank → unknown) |
+| `datasets` | per dataset: `root` (`manifest`, `dataset` or `release`), `release` (root `release` only), `path`, `reader`, `reader_args`, `files` (path → sha256) |
 
 Readers and encodings are named functions in `protossl_rad.datasets.cxr._manifest_labels`. An encoding's name is a
 fixed rule: changing what an encoding does needs a new name, and a test pins each rule's mapping. A label set covers
 every image of its manifest, and the build fails otherwise.
+
+A label release is a set of labels published apart from the dataset's images, e.g. Google's expert labels of
+ChestX-ray14 images. Its files are not copied either: the label set names the release, and a run gives its root with
+`--label-release NAME ROOT`, as it gives each dataset's root with `--dataset`. The files are checked by their sha256.
 
 One manifest can have several label sets over the same images. The two PadChest label variants, for example, are two
 label sets of one manifest.
@@ -72,6 +76,7 @@ label sets of one manifest.
 |---|---|---|---|
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
+| `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert label release; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (label release `nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
 (`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`).
@@ -152,6 +157,24 @@ image, and are encoded as upstream's (uncertain → 0).
 Counts: 9,574 / 1,959 / 7,775 images (7,565 / 1,498 / 6,050 patients). `provenance.json`'s `counts` has the positives
 and raw uncertain labels per label and split.
 
+### google-four-findings
+
+Google's ChestX-ray14 expert labels (Majkowska et al., Radiology 2019) cover four findings: fracture, pneumothorax,
+airspace opacity and nodule or mass. Three radiologists read each image, adjudicated until they agreed. The labels
+are a separate release (`nih-google-labels`, its `four_findings_expert_labels/`), with a validation set (2,414
+images) and a test set (1,962 images, from ChestX-ray14's official test list), no patient in both. Google released
+no training labels.
+
+The test split is Google's test set as released, so results compare with published ones. Google's validation
+patients are split 85 / 15 into train and val by ProtoSSL's PTB-XL stratifier (labels, 20-year age bins, sex). The
+patient id, age, sex and view come from ChestX-ray14's `Data_Entry_2017_v2020.csv`; Google's copies of them are
+checked against it. Each image is its own visit, so the study is the image. ChestX-ray14's own text-mined labels
+aren't used.
+
+Counts: 2,173 / 241 / 1,962 images (710 / 125 / 860 patients). The view mix differs between Google's sets: its
+validation set is 88% AP, its test set 57%. Test positives: fracture 72, pneumothorax 195, airspace opacity 1,135,
+nodule or mass 295. Val has few (fracture 7, pneumothorax 5).
+
 ## Building and verifying
 
 `build_data_manifest build`:
@@ -186,7 +209,8 @@ images_only = make_manifest_dataset(manifest, **common)  # ProtoSSL MCR: no labe
 labelled = make_manifest_dataset(manifest, **common, label_set="chexbert14")  # SupProto MCR
 ```
 
-The trainer takes `--data-manifest DIR --labels NAME --dataset NAME ROOT ...`. Its exports record the manifest, its
+The trainer takes `--data-manifest DIR --labels NAME --dataset NAME ROOT ...`, plus `--label-release NAME ROOT` for
+each label release its label set reads. Its exports record the manifest, its
 sha256, the image set sha256, and the label set's name, identity (`label_set_id`, the sha256 of its entry) and
 encoding. A stage that starts from a labelled bank checks that the bank was labelled on the same
 image set, label set, label subset and training subset. Exports from before data manifests record only
@@ -200,4 +224,4 @@ included. So they don't depend on the split or the subset.
 - These are report labels, so they carry the usual CheXbert / CheXpert labeller errors. They also reflect reporting
   conventions and clinical context, not only the image. Prefer image-grounded labels (e.g. VinDr-CXR, the CheXpert
   radiologist val/test sets) for evaluation.
-- RAD-DINO was pretrained on BRAX, so a RAD-DINO baseline on BRAX is contaminated.
+- RAD-DINO was pretrained on BRAX and ChestX-ray14, so a RAD-DINO baseline on either is contaminated.

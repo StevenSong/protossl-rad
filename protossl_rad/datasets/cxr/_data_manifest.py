@@ -29,7 +29,8 @@ from torch.utils.data import ConcatDataset
 from ...defines import SPLIT_T
 from .._utils import file_sha256, validate_label_subset
 from ._base_cxr_dataset import BaseCXRDataset, with_ids
-from ._manifest_labels import label_set_id, read_label_set, validate_label_set
+from ._cxr_image_io import image_reader
+from ._manifest_labels import check_label_releases, label_set_id, read_label_set, validate_label_set
 
 DATA_MANIFEST_FORMAT = "protossl-rad-data-manifest-v1"
 DATA_FILE = "data.csv"
@@ -60,7 +61,7 @@ IMAGE_SET_COLUMNS = ["dataset", "image_id", "study_id", "split"]
 # used for self-supervised pretraining, downstream datasets must never be added here
 PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient"]
 # downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
-DOWNSTREAM_DATASETS: list[str] = ["brax"]
+DOWNSTREAM_DATASETS: list[str] = ["brax", "chestx-ray14"]
 
 
 def role_datasets(role: str) -> list[str]:
@@ -227,6 +228,7 @@ class ManifestCXRDataset(BaseCXRDataset):
         train_subset: int | None = None,
         label_set: str | None = None,
         label_subset: Sequence[str] | None = None,
+        label_releases: Mapping[str, str] | None = None,
     ):
         """
         :param name: a dataset the manifest lists, also the image cache's subdirectory
@@ -236,6 +238,8 @@ class ManifestCXRDataset(BaseCXRDataset):
         :param label_set: optional name of one of the manifest's label sets: its files for this dataset are checked,
             read and encoded into the targets. None reads no labels (`labels` and `label_names` are None)
         :param label_subset: optional subset of the label set's labels to keep, in this order
+        :param label_releases: label release name -> full path to its root, exactly the releases the label set reads
+            (`label_releases`), none for most
         """
         if name not in manifest.datasets:
             raise ValueError(f"{manifest.root} lists no {name} images, it has {manifest.datasets}")
@@ -258,8 +262,11 @@ class ManifestCXRDataset(BaseCXRDataset):
             entry = manifest.label_set(label_set)
             label_names = list(label_subset) if label_subset is not None else list(entry["label_names"])
             validate_label_subset(label_names, entry["label_names"])
+            check_label_releases(label_set, entry, label_releases or {})
             # every image of the dataset, not only this split's: a label set covers all of the manifest's images
-            targets = read_label_set(entry, name, manifest_root=manifest.root, dataset_path=dataset_path)
+            targets = read_label_set(
+                entry, name, manifest_root=manifest.root, dataset_path=dataset_path, release_paths=label_releases
+            )
             missing = ~rows[entry["key"]].isin(targets.index)
             if missing.any():
                 raise ValueError(
@@ -268,8 +275,8 @@ class ManifestCXRDataset(BaseCXRDataset):
                 )
             self.label_names = label_names
             self.labels = torch.tensor(targets.loc[df[entry["key"]], label_names].to_numpy(), dtype=torch.long)
-        elif label_subset is not None:
-            raise ValueError("label_subset needs a label_set")
+        elif label_subset is not None or label_releases:
+            raise ValueError("label_subset and label_releases need a label_set")
         self._load(
             df=df,
             dataset_path=dataset_path,
@@ -278,6 +285,7 @@ class ManifestCXRDataset(BaseCXRDataset):
             as_rgb=as_rgb,
             use_cache=use_cache,
             build_cache=build_cache,
+            reader=image_reader(name),
         )
 
 
@@ -291,7 +299,8 @@ def make_manifest_dataset(
     """
     :param dataset_paths: dataset name -> full path to the root of that source dataset, exactly the manifest's
         datasets; the parts of the returned dataset are in this order
-    :param kwargs: `ManifestCXRDataset`'s (transform, train_subset, label_set, label_subset, cache options)
+    :param kwargs: `ManifestCXRDataset`'s (transform, train_subset, label_set, label_subset, label_releases, cache
+        options)
     """
     if sorted(dataset_paths) != manifest.datasets:
         raise ValueError(f"{manifest.root} lists {manifest.datasets}, got dataset paths for {sorted(dataset_paths)}")

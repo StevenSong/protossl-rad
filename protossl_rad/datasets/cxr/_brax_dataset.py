@@ -6,7 +6,7 @@ import pandas as pd
 from ...defines import VIEW_T, canonical_view
 from .._utils import read_image_sizes
 from ._report_labels import CHEXBERT_LABELS
-from ._splits import age_bin, nested_train_subsets, stratify_groups
+from ._splits import age_bin, demographic_classes, nested_train_subsets, stratified_group_splits
 
 # BRAX (Brazilian labeled chest x-ray dataset, PhysioNet): one row per image, with the study's 14 CheXpert labels
 # (CheXpert labeler on the reports: 1 / 0 / -1 uncertain / blank not mentioned), the DICOM ViewPosition, patient age
@@ -33,18 +33,8 @@ def stratified_patient_splits(images: pd.DataFrame, positives: pd.DataFrame) -> 
     :param positives: (images, labels) bool, row-aligned with images
     :returns: patient_id -> split, for the images' patients
     """
-    classes = pd.concat(
-        [
-            positives.set_axis(images.index),
-            pd.get_dummies(age_bin(images["age"]), prefix="age"),
-            pd.get_dummies(images["sex"], prefix="sex"),
-        ],
-        axis=1,
-    )
-    membership = classes.groupby(images["patient_id"]).max().sort_index()
-    sizes = images.groupby("patient_id").size().loc[membership.index]
-    splits = stratify_groups(membership.to_numpy(), sizes.to_numpy(), SPLIT_FRACTIONS, seed=SPLIT_SEED)
-    return pd.Series(splits, index=membership.index)
+    classes = pd.concat([positives.set_axis(images.index), demographic_classes(images["age"], images["sex"])], axis=1)
+    return stratified_group_splits(classes, images["patient_id"], SPLIT_FRACTIONS, seed=SPLIT_SEED)
 
 
 def _image_ids(png_path: pd.Series) -> pd.Series:

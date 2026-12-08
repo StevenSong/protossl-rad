@@ -245,7 +245,7 @@ def toy_entry(**changes) -> dict:
         "datasets": {"mimic-cxr": src},
     }
     for k, v in changes.items():
-        if k in {*src, "reader_args"}:
+        if k in {*src, "reader_args", "release"}:
             src = {**src, k: v}
             entry["datasets"] = {"mimic-cxr": src}
         else:
@@ -266,6 +266,8 @@ def toy_entry(**changes) -> dict:
         (toy_entry(files={}), "needs files"),
         (toy_entry(path="../l.csv", files={"../l.csv": "0" * 64}), "relative paths"),
         (toy_entry(files={"sources/other.csv": "0" * 64}), "outside its path"),
+        (toy_entry(root="release"), "names a release exactly when"),
+        (toy_entry(release="google"), "names a release exactly when"),
     ],
 )
 def test_open_data_manifest_checks_label_sets(tmp_path, entry, match):
@@ -274,8 +276,7 @@ def test_open_data_manifest_checks_label_sets(tmp_path, entry, match):
         open_data_manifest(str(tmp_path / "m"))
 
 
-def test_encoding_coding_must_match(tmp_path, monkeypatch):
-    monkeypatch.setitem(_manifest_labels.CODINGS, "binary", (1.0, 0.0))
+def test_encoding_coding_must_match(tmp_path):
     write_manifest(tmp_path / "m", MIMIC, label_sets={"bad": toy_entry(coding="binary")})
     with pytest.raises(ValueError, match="doesn't read binary labels"):
         open_data_manifest(str(tmp_path / "m"))
@@ -314,8 +315,10 @@ def test_manifest_dataset_without_labels(manifest, tmp_path):
     assert len(load(manifest)) == 5
     with pytest.raises(ValueError, match="lists no brax images"):
         ManifestCXRDataset(manifest=manifest[0], name="brax", dataset_path="/b", split="train", use_cache=False)
-    with pytest.raises(ValueError, match="needs a label_set"):
+    with pytest.raises(ValueError, match="need a label_set"):
         load(manifest, label_subset=["Edema"])
+    with pytest.raises(ValueError, match="need a label_set"):
+        load(manifest, label_releases={"r": "/r"})
 
 
 def test_manifest_dataset_labels(manifest):
@@ -394,11 +397,13 @@ def test_make_manifest_dataset(manifest):
 
 def test_encodings_are_pinned():
     # an encoding name is a fixed rule: if this fails, add a new encoding instead of changing one
-    raw = pd.DataFrame({"a": [1.0, 0.0, -1.0, NAN]})
-    expected = {"chexbert-uncertain-negative": [1, 0, 0, 0]}
+    expected = {
+        "chexbert-uncertain-negative": ([1.0, 0.0, -1.0, NAN], [1, 0, 0, 0]),
+        "binary": ([1.0, 0.0, NAN], [1, 0, -1]),
+    }
     assert sorted(ENCODINGS) == sorted(expected)
-    for name, values in expected.items():
-        assert ENCODINGS[name][1](raw)["a"].tolist() == values
+    for name, (raw, values) in expected.items():
+        assert ENCODINGS[name][1](pd.DataFrame({"a": raw}))["a"].tolist() == values
 
 
 def test_labrag_reader(tmp_path):
@@ -422,3 +427,45 @@ def test_brax_reader(tmp_path):
     raw = _manifest_labels.READERS["brax-spreadsheet"](str(tmp_path / "s.csv"))
     assert list(raw.index) == ["image-x", "image-y"] and raw.index.name == "image_id"
     assert raw["Cardiomegaly"].tolist() == [-1.0, 0.0] and np.isnan(raw.loc["image-x", "Edema"])
+
+
+def test_manifest_dataset_labels_from_a_label_release(tmp_path, monkeypatch):
+    # labels published apart from the images: read from the release root the run gives, checked by sha256
+    release = tmp_path / "release"
+    rel = "four/labels.csv"
+    write_raw(release / rel, {"m1": (1, 0), "m2": (0, 1)}, index="image_id")
+    rows = MIMIC[1:3]
+    entry = {
+        "label_names": LABELS,
+        "key": "image_id",
+        "coding": "binary",
+        "encoding": "binary",
+        "datasets": {
+            "mimic-cxr": {
+                "root": "release",
+                "release": "toy-release",
+                "path": "four",
+                "reader": "test-csv",
+                "reader_args": {"index": "image_id"},
+                "files": {rel: file_sha256(release / rel)},
+            }
+        },
+    }
+    write_manifest(tmp_path / "m", rows, label_sets={"four": entry})
+    m = open_data_manifest(str(tmp_path / "m"))
+    assert _manifest_labels.label_releases(entry) == ["toy-release"]
+    common = dict(manifest=m, name="mimic-cxr", dataset_path="/m", split="train", use_cache=False, label_set="four")
+    with pytest.raises(ValueError, match="reads label releases"):
+        ManifestCXRDataset(**common)
+    with pytest.raises(ValueError, match="reads label releases"):
+        ManifestCXRDataset(**common, label_releases={"toy-release": str(release), "other": "/o"})
+
+    def read_dir(path: str, *, index: str) -> pd.DataFrame:
+        return read_csv_labels(f"{path}/labels.csv", index=index)
+
+    monkeypatch.setitem(_manifest_labels.READERS, "test-csv", read_dir)
+    ds = ManifestCXRDataset(**common, label_releases={"toy-release": str(release)})
+    assert ds.labels.tolist() == [[1, 0], [0, 1]]
+    (release / rel).write_text("image_id,Cardiomegaly,Edema\nm1,1,1\nm2,0,1\n")
+    with pytest.raises(ValueError, match="differs from the label file"):
+        ManifestCXRDataset(**common, label_releases={"toy-release": str(release)})

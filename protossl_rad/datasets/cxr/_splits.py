@@ -18,6 +18,35 @@ def age_bin(age: pd.Series) -> pd.Series:
     return pd.Series(pd.cut(age, bins=AGE_BINS).cat.codes, index=age.index)
 
 
+def demographic_classes(age: pd.Series, sex: pd.Series) -> pd.DataFrame:
+    # ProtoSSL's stratification classes besides the labels: 20-year age bins (`age_bin`) and sex, one-hot
+    return pd.concat([pd.get_dummies(age_bin(age), prefix="age"), pd.get_dummies(sex, prefix="sex")], axis=1)
+
+
+def stratified_group_splits(
+    classes: pd.DataFrame,
+    groups: pd.Series,
+    fractions: Mapping[str, float],
+    *,  # enforce kwargs
+    seed: int,
+) -> pd.Series:
+    """
+    ProtoSSL's split of groups (patients) by `stratify_groups`, a group's classes = the max over its rows (images). a
+    group with no class gets a class of its own, as ProtoSSL's no-label class
+    :param classes: (rows, classes) bool, e.g. the label positives then `demographic_classes`; column order breaks
+        ties between equally rare classes
+    :param groups: (rows,) the group of each row, same index
+    :returns: group -> split, for every group, sorted by group
+    """
+    membership = classes.groupby(groups).max().sort_index()
+    none = ~membership.any(axis=1)
+    if none.any():
+        membership = membership.assign(no_class=none)
+    sizes = groups.value_counts().loc[membership.index]
+    splits = stratify_groups(membership.to_numpy(), sizes.to_numpy(), fractions, seed=seed)
+    return pd.Series(splits, index=membership.index)
+
+
 def stratify_groups(
     membership: np.ndarray,
     sizes: np.ndarray,

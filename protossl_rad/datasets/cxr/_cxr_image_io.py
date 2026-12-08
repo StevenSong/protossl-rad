@@ -19,3 +19,12 @@ def read_cxr_image(path: str) -> Image.Image:
     with Image.open(path) as im:
         im.load()
     return to_uint8_gray(im)
+
+
+# dataset name -> its source image reader, for datasets whose files read_cxr_image can't read (a module-level function,
+# picklable into cache workers). a change to what a reader returns needs a CACHE_VERSION bump
+IMAGE_READERS = {}
+
+
+def image_reader(name: str):
+    return IMAGE_READERS.get(name, read_cxr_image)
