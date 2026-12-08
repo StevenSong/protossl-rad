@@ -61,9 +61,9 @@ Readers and encodings are named functions in `protossl_rad.datasets.cxr._manifes
 fixed rule: changing what an encoding does needs a new name, and a test pins each rule's mapping. A label set covers
 every image of its manifest, and the build fails otherwise.
 
-A label release is a set of labels published apart from the dataset's images, e.g. Google's expert labels of
-ChestX-ray14 images. Its files are not copied either: the label set names the release, and a run gives its root with
-`--label-release NAME ROOT`, as it gives each dataset's root with `--dataset`. The files are checked by their sha256.
+Labels published apart from a dataset's images, e.g. Google's expert labels of ChestX-ray14 images, are linked into
+the dataset root under `derived/` (a symlink, made once on the host), so a label set reads them relative to the
+dataset root like the dataset's own files. They are not copied either: their sha256 is checked.
 
 One manifest can have several label sets over the same images. The two PadChest label variants, for example, are two
 label sets of one manifest.
@@ -78,7 +78,7 @@ label sets of one manifest.
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
 | `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
 | `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
-| `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert label release; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (label release `nih-google-labels`) |
+| `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
 (`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`).
@@ -163,7 +163,8 @@ and raw uncertain labels per label and split.
 
 Google's ChestX-ray14 expert labels (Majkowska et al., Radiology 2019) cover four findings: fracture, pneumothorax,
 airspace opacity and nodule or mass. Three radiologists read each image, adjudicated until they agreed. The labels
-are a separate release (`nih-google-labels`, its `four_findings_expert_labels/`), with a validation set (2,414
+are a separate release, linked into ChestX-ray14's root at `derived/nih-google-labels` (its
+`four_findings_expert_labels/` is read), with a validation set (2,414
 images) and a test set (1,962 images, from ChestX-ray14's official test list), no patient in both. Google released
 no training labels.
 
@@ -275,8 +276,7 @@ images_only = make_manifest_dataset(manifest, **common)  # ProtoSSL MCR: no labe
 labelled = make_manifest_dataset(manifest, **common, label_set="chexbert14")  # SupProto MCR
 ```
 
-The trainer takes `--data-manifest DIR --labels NAME --dataset NAME ROOT ...`, plus `--label-release NAME ROOT` for
-each label release its label set reads. Its exports record the manifest, its
+The trainer takes `--data-manifest DIR --labels NAME --dataset NAME ROOT ...`. Its exports record the manifest, its
 sha256, the image set sha256, and the label set's name, identity (`label_set_id`, the sha256 of its entry) and
 encoding. A stage that starts from a labelled bank checks that the bank was labelled on the same
 image set, label set, label subset and training subset. Exports from before data manifests record only

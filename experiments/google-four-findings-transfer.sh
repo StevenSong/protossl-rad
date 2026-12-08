@@ -20,8 +20,7 @@ SEED=0
 PROTOSSL_MCR=$DINO_SHARED/runs/seed$SEED/pretrain/protossl-mcr/learn-prototypes/latest/protossl_export.pth
 SUPPROTO_MCR=$SHARED/runs/seed$SEED/pretrain/supproto-mcr/project-prototypes-supervised/latest/protossl_export.pth
 MANIFEST=$SHARED/data-manifests/google-four-findings-v1
-DATA="--data-manifest $MANIFEST --dataset chestx-ray14 /opt/gpudata/cxr/chestx-ray14
-  --label-release nih-google-labels /opt/gpudata/cxr/nih-google-labels"
+DATA="--data-manifest $MANIFEST --dataset chestx-ray14 /opt/gpudata/cxr/chestx-ray14"
 STAGES="learn-prototype-assignments project-prototypes-supervised compute-embeddings linear-probe"
 [ -d $MANIFEST ] || { echo "$MANIFEST isn't built: run experiments/data-manifests.sh first" >&2; exit 1; }
 [ -f $PROTOSSL_MCR ] || { echo "no ProtoSSL MCR export: dinov2-protossl's learn-prototypes hasn't run" >&2; exit 1; }

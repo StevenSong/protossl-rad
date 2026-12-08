@@ -16,9 +16,9 @@ recipes:
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
                         nested training subsets over exactly these; label set chexpert14 = the release spreadsheet's
                         labels
-  google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert label release (label release
-                        nih-google-labels), test = Google's test set, Google's validation patients split into train
-                        and val; label set google-four-findings = Google's adjudicated labels
+  google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert labels (linked into the dataset
+                        root at derived/nih-google-labels), test = Google's test set, Google's validation patients
+                        split into train and val; label set google-four-findings = Google's adjudicated labels
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
                         training images split into train and val; label sets vindr-overlap and vindr-non-overlap =
                         the radiologists' image labels (training images: majority of 3 readers)
@@ -30,8 +30,8 @@ recipes:
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
     python -m protossl_rad.tools.build_data_manifest build --recipe brax --out DIR --dataset brax /path/to/brax
     python -m protossl_rad.tools.build_data_manifest build --recipe google-four-findings --out DIR \\
-        --dataset chestx-ray14 /path/to/chestx-ray14 --label-release nih-google-labels /path/to/nih-google-labels
-    python -m protossl_rad.tools.build_data_manifest verify DIR --dataset NAME PATH ... [--label-release NAME PATH]
+        --dataset chestx-ray14 /path/to/chestx-ray14
+    python -m protossl_rad.tools.build_data_manifest verify DIR --dataset NAME PATH ...
 """
 
 import argparse
@@ -136,12 +136,10 @@ class PretrainRecipe:
     def metadata_files(self, name: str) -> tuple[str, ...]:
         return DATASETS[name].metadata_files
 
-    def check(self, dataset_paths: dict[str, str], release_paths: dict[str, str]):
+    def check(self, dataset_paths: dict[str, str]):
         allowed = _data_manifest.role_datasets(self.role)
         if not set(dataset_paths) <= set(allowed):
             raise SystemExit(f"recipe pretrain takes pretraining datasets ({allowed}), got {sorted(dataset_paths)}")
-        if release_paths:
-            raise SystemExit("recipe pretrain takes no --label-release")
 
     def copy_inputs(self, args: argparse.Namespace, dataset_paths: dict[str, str], root: Path) -> dict:
         # the LaB-RAG report label export of every dataset -> sources/<export name>/, each file checked against its
@@ -172,7 +170,7 @@ class PretrainRecipe:
             inputs[name] = {"report_labels": {"copied_to": f"{SOURCES_DIR}/{export}", "sections": sections}}
         return {"datasets": inputs, "report_labels_upstream": REPORT_LABELS_UPSTREAM}
 
-    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
         frames, label_sources = [], {}
         for name, path in dataset_paths.items():
             export = DATASETS[name].report_labels_dataset
@@ -228,23 +226,18 @@ class PretrainRecipe:
 
 
 class DownstreamRecipe:
-    # one downstream dataset, its labels in its release or in label releases (--label-release), nothing copied
+    # one downstream dataset, its labels in files under its root, nothing copied
     role = "downstream"
     name: str  # the recipe
     dataset: str
     metadata: tuple[str, ...]  # the release tables parsed, relative to the dataset root
-    releases: tuple[str, ...] = ()  # the label releases read
 
     def metadata_files(self, name: str) -> tuple[str, ...]:
         return self.metadata
 
-    def check(self, dataset_paths: dict[str, str], release_paths: dict[str, str]):
+    def check(self, dataset_paths: dict[str, str]):
         if list(dataset_paths) != [self.dataset] or self.dataset not in _data_manifest.role_datasets(self.role):
             raise SystemExit(f"recipe {self.name} takes --dataset {self.dataset} only, got {sorted(dataset_paths)}")
-        if sorted(release_paths) != sorted(self.releases):
-            raise SystemExit(
-                f"recipe {self.name} takes --label-release {list(self.releases)}, got {sorted(release_paths)}"
-            )
 
     def copy_inputs(self, args: argparse.Namespace, dataset_paths: dict[str, str], root: Path) -> dict:
         if args.report_labels:
@@ -256,7 +249,7 @@ class BraxRecipe(DownstreamRecipe):
     name = dataset = "brax"
     metadata = (_brax_dataset.METADATA_FILE,)
 
-    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
         path = dataset_paths["brax"]
         table = _brax_dataset.derive_brax_images(
             path, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE
@@ -304,13 +297,12 @@ class GoogleFourFindingsRecipe(DownstreamRecipe):
     name = "google-four-findings"
     dataset = "chestx-ray14"
     metadata = (_chestxray14_dataset.METADATA_FILE,)
-    releases = (_chestxray14_dataset.GOOGLE_RELEASE,)
 
-    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
         m = _chestxray14_dataset
-        release = release_paths[m.GOOGLE_RELEASE]
+        path = dataset_paths[self.dataset]
         table = m.derive_google_four_findings_images(
-            dataset_paths[self.dataset], release, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE
+            path, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE
         ).assign(dataset=self.dataset)
         files = [f"{m.FOUR_FINDINGS_DIR}/{f}" for f in m.FOUR_FINDINGS_FILES.values()]
         label_sets = {
@@ -321,18 +313,17 @@ class GoogleFourFindingsRecipe(DownstreamRecipe):
                 "encoding": BINARY,
                 "datasets": {
                     self.dataset: {
-                        "root": "release",
-                        "release": m.GOOGLE_RELEASE,
+                        "root": "dataset",
                         "path": m.FOUR_FINDINGS_DIR,
                         "reader": "google-four-findings",
                         "reader_args": {},
-                        "files": {rel: file_sha256(Path(release) / rel) for rel in files},
+                        "files": {rel: file_sha256(Path(path) / rel) for rel in files},
                     }
                 },
             }
         }
         rules = {
-            "images": "the images of Google's adjudicated validation and test label files",
+            "images": f"the images of Google's adjudicated validation and test label files ({m.FOUR_FINDINGS_DIR})",
             "views": list(PRETRAIN_VIEWS),
             "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (PNG headers)",
             "split": {
@@ -354,7 +345,7 @@ class VindrRecipe(DownstreamRecipe):
     dataset = "vindr-cxr"
     metadata = tuple(f"{_vindr_dataset.LABELS_DIR}/{f}" for f in _vindr_dataset.LABEL_FILES.values())
 
-    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
         m = _vindr_dataset
         path = dataset_paths[self.dataset]
         table = m.derive_vindr_images(path, min_short_edge=PRETRAIN_MIN_SHORT_EDGE).assign(dataset=self.dataset)
@@ -399,7 +390,7 @@ class PadchestRecipe(DownstreamRecipe):
     name = dataset = "padchest"
     metadata = (_padchest_dataset.METADATA_FILE,)
 
-    def derive(self, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]) -> Derived:
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
         m = _padchest_dataset
         path = dataset_paths[self.dataset]
         table = m.derive_padchest_images(
@@ -453,9 +444,7 @@ RECIPES = {
 }
 
 
-def label_counts(
-    derived: Derived, table: pd.DataFrame, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]
-) -> dict:
+def label_counts(derived: Derived, table: pd.DataFrame, dataset_paths: dict[str, str], root: Path) -> dict:
     """
     reads every label set as runs do and checks that each image has a row
     :returns: label set -> dataset -> split -> label -> {positive, uncertain (raw -1), unknown (target)} images
@@ -464,7 +453,7 @@ def label_counts(
     for name, entry in derived.label_sets.items():
         validate_label_set(name, entry, sorted(dataset_paths))
         for dataset, path in dataset_paths.items():
-            kwargs = dict(manifest_root=str(root), dataset_path=path, release_paths=release_paths)
+            kwargs = dict(manifest_root=str(root), dataset_path=path)
             rows = table[table["dataset"] == dataset]
             targets = read_label_set(entry, dataset, **kwargs)
             missing = ~rows[entry["key"]].isin(targets.index)
@@ -499,18 +488,16 @@ def counts(table: pd.DataFrame) -> dict:
     return out
 
 
-def derive(
-    recipe, dataset_paths: dict[str, str], root: Path, release_paths: dict[str, str]
-) -> tuple[bytes, Derived, dict]:
+def derive(recipe, dataset_paths: dict[str, str], root: Path) -> tuple[bytes, Derived, dict]:
     # data.csv's bytes, the derivation and its counts, from the manifest (or staging) directory root
-    derived = recipe.derive(dataset_paths, root, release_paths)
+    derived = recipe.derive(dataset_paths, root)
     data = data_table_bytes(derived.table)
     table = read_data_table(io.BytesIO(data))  # typed as runs read it
-    stats = {"images": counts(table), "labels": label_counts(derived, table, dataset_paths, root, release_paths)}
+    stats = {"images": counts(table), "labels": label_counts(derived, table, dataset_paths, root)}
     return data, derived, stats
 
 
-def build(args: argparse.Namespace, dataset_paths: dict[str, str], release_paths: dict[str, str]):
+def build(args: argparse.Namespace, dataset_paths: dict[str, str]):
     version = code_version()
     if version["dirty"] is not False and not args.allow_dirty:
         raise SystemExit(f"refusing to build: the checkout isn't a clean git tree ({version}), see --allow-dirty")
@@ -518,12 +505,12 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str], release_paths
     if out.exists():
         raise SystemExit(f"{out} exists, a data manifest is never overwritten")
     recipe = RECIPES[args.recipe]
-    recipe.check(dataset_paths, release_paths)
+    recipe.check(dataset_paths)
     tmp = out.parent / f".{out.name}.{os.getpid()}.tmp"
     tmp.mkdir(parents=True)
 
     inputs = recipe.copy_inputs(args, dataset_paths, tmp)
-    data, derived, stats = derive(recipe, dataset_paths, tmp, release_paths)
+    data, derived, stats = derive(recipe, dataset_paths, tmp)
     (tmp / DATA_FILE).write_bytes(data)
     table = read_data_table(tmp / DATA_FILE)
     provenance = {
@@ -548,8 +535,6 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str], release_paths
             name: {"dataset_path": path, "release_files": release_files(recipe, name, path)}
             for name, path in dataset_paths.items()
         },
-        # label releases are checked by their label sets' file checksums
-        "label_releases": {name: {"path": path} for name, path in release_paths.items()},
         "inputs": inputs,
         "rules": derived.rules,
         "label_sets": derived.label_sets,
@@ -568,14 +553,12 @@ def build(args: argparse.Namespace, dataset_paths: dict[str, str], release_paths
     print(f"provenance.json sha256 (the manifest's identity, recorded by runs): {hashlib.sha256(data).hexdigest()}")
 
 
-def verify(args: argparse.Namespace, dataset_paths: dict[str, str], release_paths: dict[str, str]):
+def verify(args: argparse.Namespace, dataset_paths: dict[str, str]):
     root = Path(args.manifest)
     provenance = read_provenance(root)
     recipe = RECIPES[provenance["recipe"]]
     if set(dataset_paths) != set(provenance["datasets"]):
         raise SystemExit(f"--dataset must name exactly {sorted(provenance['datasets'])}")
-    if set(release_paths) != set(provenance.get("label_releases", {})):
-        raise SystemExit(f"--label-release must name exactly {sorted(provenance.get('label_releases', {}))}")
     failures = []
     for rel, sha in provenance["files"].items():
         if file_sha256(root / rel) != sha:
@@ -585,7 +568,7 @@ def verify(args: argparse.Namespace, dataset_paths: dict[str, str], release_path
             failures.append(f"{name}'s release files differ from those the manifest was built from")
     current = code_version()
     print(f"built at {provenance['code']['commit']}, verifying at {current['commit']} (dirty: {current['dirty']})")
-    data, derived, stats = derive(recipe, dataset_paths, root, release_paths)
+    data, derived, stats = derive(recipe, dataset_paths, root)
     if data != (root / DATA_FILE).read_bytes():
         failures.append(f"re-derived {DATA_FILE} differs")
     for key, value in (("label_sets", derived.label_sets), ("rules", derived.rules), ("counts", stats)):
@@ -611,14 +594,6 @@ if __name__ == "__main__":
             metavar=("NAME", "PATH"),
             help="dataset name and full path to its root, repeat for each",
         )
-        p.add_argument(
-            "--label-release",
-            nargs=2,
-            action="append",
-            metavar=("NAME", "PATH"),
-            help="a label release the recipe reads (labels published apart from the dataset) and the full path to its "
-            "root, repeat for each",
-        )
         if command == "build":
             p.add_argument("--recipe", required=True, choices=sorted(RECIPES))
             p.add_argument(
@@ -634,5 +609,5 @@ if __name__ == "__main__":
         else:
             p.add_argument("manifest", help="full path to the data manifest directory")
     args = parser.parse_args()
-    dataset_paths, release_paths = dict(args.dataset), dict(args.label_release or [])
-    (build if args.command == "build" else verify)(args, dataset_paths, release_paths)
+    dataset_paths = dict(args.dataset)
+    (build if args.command == "build" else verify)(args, dataset_paths)

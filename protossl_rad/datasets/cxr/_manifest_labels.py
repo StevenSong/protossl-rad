@@ -9,11 +9,8 @@ reads and encodes them:
                                           not mentioned
     "encoding": ENCODINGS name            raw values -> the targets
     "datasets": {<dataset>: {
-        "root": "manifest" | "dataset" | "release"
-                                          what path and files are relative to: the manifest directory (inputs that
-                                          aren't part of a dataset release, under sources/), the dataset's root, or
-                                          the root of a label release published apart from the dataset's images
-        "release": <name>                 root release only: the label release, whose root a run is given by name
+        "root": "manifest" | "dataset"    what path and files are relative to: the manifest directory (inputs that
+                                          aren't part of a dataset release, under sources/) or the dataset's root
         "path": ...                       what the reader reads, a file or a directory
         "reader": READERS name, "reader_args": {...}
         "files": {<path>: <sha256>}       every file the reader reads, checked before reading
@@ -25,7 +22,7 @@ needs a new name (tests pin each rule's mapping), so stages that compare label s
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -76,7 +73,7 @@ ENCODINGS = {
     "binary": ("binary", encode_binary),
 }
 KEYS = ("study_id", "image_id")
-ROOTS = ("manifest", "dataset", "release")
+ROOTS = ("manifest", "dataset")
 TARGET_VALUES = (0, 1, UNKNOWN_LABEL)
 
 
@@ -109,8 +106,6 @@ def validate_label_set(name: str, entry: dict, datasets: Sequence[str]) -> None:
         where = f"label set {name} {dataset}"
         if src["root"] not in ROOTS:
             raise ValueError(f"{where} has root {src['root']}, expected one of {ROOTS}")
-        if (src["root"] == "release") != ("release" in src):
-            raise ValueError(f"{where} names a release exactly when its root is release, got {src}")
         if src["reader"] not in READERS:
             raise ValueError(f"{where} has reader {src['reader']}, expected one of {list(READERS)}")
         files, path = src["files"], src["path"]
@@ -120,37 +115,13 @@ def validate_label_set(name: str, entry: dict, datasets: Sequence[str]) -> None:
             raise ValueError(f"{where} lists files outside its path {path}: {list(files)}")
 
 
-def label_releases(entry: dict) -> list[str]:
-    # the label releases a (validated) label set entry reads, whose roots a run must be given
-    return sorted({src["release"] for src in entry["datasets"].values() if src["root"] == "release"})
-
-
-def check_label_releases(name: str, entry: dict, release_paths: Mapping[str, str]) -> None:
-    # a run gives exactly the label releases its label set reads
-    if sorted(release_paths) != label_releases(entry):
-        raise ValueError(f"label set {name} reads label releases {label_releases(entry)}, got {sorted(release_paths)}")
-
-
-def read_raw_labels(
-    entry: dict,
-    dataset: str,
-    *,  # enforce kwargs
-    manifest_root: str,
-    dataset_path: str,
-    release_paths: Mapping[str, str] | None = None,
-) -> pd.DataFrame:
+def read_raw_labels(entry: dict, dataset: str, *, manifest_root: str, dataset_path: str) -> pd.DataFrame:
     """
     a dataset's raw labels of a (validated) label set entry, its files checked against their sha256 first
-    :param release_paths: label release name -> full path to its root, for a label set that reads one
     :returns: one row per key, the label set's columns in order, values of its coding (NaN = blank)
     """
     src = entry["datasets"][dataset]
-    if src["root"] == "release":
-        if src["release"] not in (release_paths or {}):
-            raise ValueError(f"{dataset}'s labels are in label release {src['release']}, its root wasn't given")
-        base = Path(release_paths[src["release"]])
-    else:
-        base = Path(manifest_root if src["root"] == "manifest" else dataset_path)
+    base = Path(manifest_root if src["root"] == "manifest" else dataset_path)
     for rel, sha in src["files"].items():
         if file_sha256(base / rel) != sha:
             raise ValueError(f"{base / rel} differs from the label file the data manifest recorded")
@@ -168,21 +139,12 @@ def read_raw_labels(
     return raw
 
 
-def read_label_set(
-    entry: dict,
-    dataset: str,
-    *,  # enforce kwargs
-    manifest_root: str,
-    dataset_path: str,
-    release_paths: Mapping[str, str] | None = None,
-) -> pd.DataFrame:
+def read_label_set(entry: dict, dataset: str, *, manifest_root: str, dataset_path: str) -> pd.DataFrame:
     """
     :returns: a dataset's targets of a (validated) label set entry: one row per key, the label set's columns in order,
         int values of TARGET_VALUES
     """
-    raw = read_raw_labels(
-        entry, dataset, manifest_root=manifest_root, dataset_path=dataset_path, release_paths=release_paths
-    )
+    raw = read_raw_labels(entry, dataset, manifest_root=manifest_root, dataset_path=dataset_path)
     targets = ENCODINGS[entry["encoding"]][1](raw)
     assert list(targets.columns) == list(raw.columns) and targets.index.equals(raw.index)
     assert set(np.unique(targets.to_numpy())) <= set(TARGET_VALUES), np.unique(targets.to_numpy())

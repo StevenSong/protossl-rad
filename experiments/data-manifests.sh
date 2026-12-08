@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The data manifests the experiments read, each built at this commit and then re-derived by a verify job: mcr-v2
 # (recipe pretrain: CheXpert+, MIMIC-CXR and ReXGradient with LaB-RAG's CheXbert report labels), brax-v1 (recipe
-# brax), google-four-findings-v1 (ChestX-ray14 with Google's expert labels, a label release), vindr-v1 (VinDr-CXR)
-# and padchest-v1 (PadChest's physician-labelled images). mcr-v2 builds and verifies on kg35-nvl03, which has
-# CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never overwritten: one that exists is skipped,
-# so this only submits the ones not built yet.
+# brax), google-four-findings-v1 (ChestX-ray14 with Google's expert labels, linked in at derived/nih-google-labels),
+# vindr-v1 (VinDr-CXR) and padchest-v1 (PadChest's physician-labelled images). mcr-v2 builds and verifies on
+# kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never overwritten: one
+# that exists is skipped, so this only submits the ones not built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,8 +29,7 @@ manifest() { # name, recipe, build-only options, data options (both jobs), sbatc
 }
 manifest mcr-v2 pretrain "$REPORT_LABELS" "$PRETRAIN" -w kg35-nvl03
 manifest brax-v1 brax "" "--dataset brax $CXR/brax"
-manifest google-four-findings-v1 google-four-findings "" \
-  "--dataset chestx-ray14 $CXR/chestx-ray14 --label-release nih-google-labels $CXR/nih-google-labels"
+manifest google-four-findings-v1 google-four-findings "" "--dataset chestx-ray14 $CXR/chestx-ray14"
 manifest vindr-v1 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v1 padchest "" "--dataset padchest $CXR/padchest"
 echo "${ids# }"

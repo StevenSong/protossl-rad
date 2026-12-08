@@ -10,14 +10,15 @@ from ._splits import demographic_classes, stratified_group_splits
 # NIH ChestX-ray14 (CXR8): one row per image in METADATA_FILE (patient id, age in years, sex, view), images at
 # <root>/images/<patient>_<follow-up>.png (8-bit, 1024 x 1024). each image is its own visit, so study = image.
 # its own 14 labels are text-mined from the reports and aren't used: the labels are Google's expert labels
-# (Majkowska et al., Radiology 2019), a separate release (GOOGLE_RELEASE) of the adjudicated labels of 4 findings on
-# a validation and a test set of ChestX-ray14 images (three radiologists, adjudicated until consensus). Google
+# (Majkowska et al., Radiology 2019), a separate release of the adjudicated labels of 4 findings on a validation and
+# a test set of ChestX-ray14 images, linked into the dataset root at GOOGLE_LABELS (not copied: the manifest records
+# the files' sha256) (three radiologists, adjudicated until consensus). Google
 # released no training labels: its test set is (part of) ChestX-ray14's official test list, its validation set is
 # from the official train_val list, no patient in both. read by the data manifest recipe only
 # (protossl_rad.tools.build_data_manifest), runs read the manifest
 METADATA_FILE = "Data_Entry_2017_v2020.csv"
-GOOGLE_RELEASE = "nih-google-labels"
-FOUR_FINDINGS_DIR = "four_findings_expert_labels"
+GOOGLE_LABELS = "derived/nih-google-labels"
+FOUR_FINDINGS_DIR = f"{GOOGLE_LABELS}/four_findings_expert_labels"
 # Google's split -> its adjudicated label file in FOUR_FINDINGS_DIR
 FOUR_FINDINGS_FILES = {
     "val": "four_findings_expert_labels_validation_labels.csv",
@@ -46,7 +47,7 @@ def _read_four_findings(path: Path) -> pd.DataFrame:
 def read_google_four_findings(path: str) -> pd.DataFrame:
     """
     Google's adjudicated four findings labels, a data manifest label set reader (`_manifest_labels`)
-    :param path: full path to the release's FOUR_FINDINGS_DIR
+    :param path: full path to the dataset's FOUR_FINDINGS_DIR
     :returns: one row per image of its validation and test sets (image_id index), FOUR_FINDINGS_LABELS columns:
         1 present / 0 absent
     """
@@ -86,19 +87,18 @@ def read_nih_images(dataset_path: str) -> pd.DataFrame:
 
 
 def derive_google_four_findings_images(
-    dataset_path: str, release_path: str, *, views: Sequence[VIEW_T], min_short_edge: int
+    dataset_path: str, *, views: Sequence[VIEW_T], min_short_edge: int
 ) -> pd.DataFrame:
     """
     the images of a Google four findings data manifest: Google's labelled images of the views with a short edge >=
     min_short_edge (PNG headers). test = Google's test set, Google's validation patients split into train and val
     (`TRAIN_VAL_FRACTIONS`). every label has a positive in every split
-    :param release_path: full path to the root of Google's label release (GOOGLE_RELEASE)
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     nih = read_nih_images(dataset_path).set_index("image_id", drop=False)
     google = {}
     for split, rel in FOUR_FINDINGS_FILES.items():
-        raw = _read_four_findings(Path(release_path) / FOUR_FINDINGS_DIR / rel)
+        raw = _read_four_findings(Path(dataset_path) / FOUR_FINDINGS_DIR / rel)
         ids = _image_ids(raw["Image Index"])
         missing = ~ids.isin(nih.index)
         if missing.any():
@@ -121,7 +121,7 @@ def derive_google_four_findings_images(
         [str(Path(dataset_path) / p) for p in images["rel_path"]], desc="Reading chestx-ray14 image sizes"
     )
     images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
-    labels = read_google_four_findings(str(Path(release_path) / FOUR_FINDINGS_DIR))
+    labels = read_google_four_findings(str(Path(dataset_path) / FOUR_FINDINGS_DIR))
     positives = (labels.loc[images["image_id"]] == 1).set_axis(images.index)
     images["split"] = "test"
     dev = images[images["google_split"] == "val"]

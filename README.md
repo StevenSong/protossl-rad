@@ -83,7 +83,7 @@ linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; 
 
     slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <dataset>/<experiment> <seed> <protossl-vit-v1 export> \
         --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
-        [--label-release <name> <its root>] [--train-subset N]
+        [--train-subset N]
  Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,
 PadChest), each with a data manifest recipe (docs/data-manifests.md).

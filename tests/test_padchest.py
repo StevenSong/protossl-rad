@@ -79,7 +79,7 @@ def test_padchest_build_open_verify(padchest_root, tmp_path, capsys, monkeypatch
     monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
     out = tmp_path / "data-manifests" / "padchest-v1"
     paths = {"padchest": padchest_root}
-    tool.build(argparse.Namespace(out=str(out), recipe="padchest", report_labels=None, allow_dirty=True), paths, {})
+    tool.build(argparse.Namespace(out=str(out), recipe="padchest", report_labels=None, allow_dirty=True), paths)
     m = open_data_manifest(str(out))
     assert m.label_set("padchest-non-overlap")["label_names"] == NON_OVERLAP
     for split in ("train", "val", "test"):
@@ -87,5 +87,5 @@ def test_padchest_build_open_verify(padchest_root, tmp_path, capsys, monkeypatch
             common = dict(manifest=m, name="padchest", dataset_path=padchest_root, use_cache=False)
             ds = ManifestCXRDataset(**common, split=split, label_set=label_set)
             assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}
-    tool.verify(argparse.Namespace(manifest=str(out)), paths, {})
+    tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {N_PATIENTS} images reproduced" in capsys.readouterr().out

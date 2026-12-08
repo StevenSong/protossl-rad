@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -10,7 +11,7 @@ from protossl_rad.datasets.cxr._chestxray14_dataset import (
     FOUR_FINDINGS_DIR,
     FOUR_FINDINGS_FILES,
     FOUR_FINDINGS_LABELS,
-    GOOGLE_RELEASE,
+    GOOGLE_LABELS,
     METADATA_FILE,
     derive_google_four_findings_images,
     read_google_four_findings,
@@ -22,13 +23,16 @@ N_VAL_PATIENTS = 120  # Google's validation patients; the rest are its test pati
 
 
 @pytest.fixture
-def nih_roots(tmp_path):
+def nih_root(tmp_path):
     # ChestX-ray14's Data_Entry table and images/<patient>_<follow-up>.png, 3 images per patient (the last one in no
-    # Google set), and Google's release: the NIH columns + the 4 adjudicated labels, every label positive in ~20%
+    # Google set), and Google's release (the NIH columns + the 4 adjudicated labels, every label positive in ~20%)
+    # beside it, linked into the root at GOOGLE_LABELS as on the host
     rng = np.random.default_rng(0)
-    nih, google = tmp_path / "chestx-ray14", tmp_path / GOOGLE_RELEASE
+    nih, google = tmp_path / "chestx-ray14", tmp_path / "nih-google-labels"
     (nih / "images").mkdir(parents=True)
-    (google / FOUR_FINDINGS_DIR).mkdir(parents=True)
+    (google / Path(FOUR_FINDINGS_DIR).name).mkdir(parents=True)
+    (nih / GOOGLE_LABELS).parent.mkdir()
+    (nih / GOOGLE_LABELS).symlink_to("../../nih-google-labels")
     rows, labelled = [], {"val": [], "test": []}
     for p in range(1, N_PATIENTS + 1):
         sex, age = "MF"[p % 2], int(rng.integers(1, 90))
@@ -54,30 +58,29 @@ def nih_roots(tmp_path):
                 labelled[split].append({**{k: v for k, v in row.items() if k != "Patient Sex"}, **gender, **labels})
     pd.DataFrame(rows).to_csv(nih / METADATA_FILE, index=False)
     for split, rel in FOUR_FINDINGS_FILES.items():
-        pd.DataFrame(labelled[split]).assign(**{"Set Id": split}).to_csv(google / FOUR_FINDINGS_DIR / rel, index=False)
-    return str(nih), str(google)
+        pd.DataFrame(labelled[split]).assign(**{"Set Id": split}).to_csv(nih / FOUR_FINDINGS_DIR / rel, index=False)
+    assert any(google.rglob("*.csv"))  # written through the link
+    return str(nih)
 
 
 def test_chestxray14_is_downstream_only():
     assert "chestx-ray14" in DOWNSTREAM_DATASETS and "chestx-ray14" not in PRETRAIN_DATASETS
 
 
-def test_read_google_four_findings(nih_roots):
-    _, google = nih_roots
-    labels = read_google_four_findings(f"{google}/{FOUR_FINDINGS_DIR}")
+def test_read_google_four_findings(nih_root):
+    labels = read_google_four_findings(f"{nih_root}/{FOUR_FINDINGS_DIR}")
     assert len(labels) == 2 * N_PATIENTS and list(labels.columns) == FOUR_FINDINGS_LABELS
     assert labels.index[0] == "00000001_000" and set(np.unique(labels.to_numpy())) == {0.0, 1.0}
-    path = f"{google}/{FOUR_FINDINGS_DIR}/{FOUR_FINDINGS_FILES['test']}"
+    path = f"{nih_root}/{FOUR_FINDINGS_DIR}/{FOUR_FINDINGS_FILES['test']}"
     raw = pd.read_csv(path)
     raw.loc[0, "Fracture"] = "HEDGE"
     raw.to_csv(path, index=False)
     with pytest.raises(ValueError, match="label values"):
-        read_google_four_findings(f"{google}/{FOUR_FINDINGS_DIR}")
+        read_google_four_findings(f"{nih_root}/{FOUR_FINDINGS_DIR}")
 
 
-def test_derive_google_four_findings_images(nih_roots):
-    nih, google = nih_roots
-    images = derive_google_four_findings_images(nih, google, views=("frontal",), min_short_edge=20)
+def test_derive_google_four_findings_images(nih_root):
+    images = derive_google_four_findings_images(nih_root, views=("frontal",), min_short_edge=20)
     assert len(images) == 2 * N_PATIENTS and not images["image_id"].str.endswith("_002").any()
     assert images["study_id"].equals(images["image_id"]) and (images[["width", "height"]] == [24, 20]).all(axis=None)
     patient = images["patient_id"].astype(int)
@@ -88,47 +91,32 @@ def test_derive_google_four_findings_images(nih_roots):
     assert abs(dev["train"] - 0.85) < 0.05 and images["train_subset"].isna().all()
 
 
-def test_google_four_findings_checks_its_release(nih_roots):
-    nih, google = nih_roots
-    path = f"{google}/{FOUR_FINDINGS_DIR}/{FOUR_FINDINGS_FILES['val']}"
+def test_google_four_findings_checks_its_release(nih_root):
+    path = f"{nih_root}/{FOUR_FINDINGS_DIR}/{FOUR_FINDINGS_FILES['val']}"
     raw = pd.read_csv(path)
     raw.loc[0, "Patient ID"] = 999
     raw.to_csv(path, index=False)
     with pytest.raises(ValueError, match="patients or views differ"):
-        derive_google_four_findings_images(nih, google, views=("frontal",), min_short_edge=20)
+        derive_google_four_findings_images(nih_root, views=("frontal",), min_short_edge=20)
 
 
 def args(out, recipe="google-four-findings"):
     return argparse.Namespace(out=str(out), recipe=recipe, report_labels=None, allow_dirty=True)
 
 
-def test_google_four_findings_build_open_verify(nih_roots, tmp_path, capsys, monkeypatch):
+def test_google_four_findings_build_open_verify(nih_root, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
-    nih, google = nih_roots
-    paths, releases = {"chestx-ray14": nih}, {GOOGLE_RELEASE: google}
-    out = tmp_path / "data-manifests" / "nih-google-v1"
-    with pytest.raises(SystemExit, match="takes --label-release"):
-        tool.build(args(out), paths, {})
-    tool.build(args(out), paths, releases)
+    paths = {"chestx-ray14": nih_root}
+    out = tmp_path / "data-manifests" / "google-four-findings-v1"
+    tool.build(args(out), paths)
     assert sorted(p.name for p in out.iterdir()) == ["data.csv", "provenance.json"]  # nothing copied
     m = open_data_manifest(str(out))
-    assert m.role == "downstream" and m.provenance["label_releases"] == {GOOGLE_RELEASE: {"path": google}}
-    entry = m.label_set("google-four-findings")
-    src = entry["datasets"]["chestx-ray14"]
-    assert src["root"] == "release" and src["release"] == GOOGLE_RELEASE and len(src["files"]) == 2
+    src = m.label_set("google-four-findings")["datasets"]["chestx-ray14"]
+    assert m.role == "downstream" and src["root"] == "dataset" and src["path"] == FOUR_FINDINGS_DIR
+    assert sorted(src["files"]) == sorted(f"{FOUR_FINDINGS_DIR}/{f}" for f in FOUR_FINDINGS_FILES.values())
     for split in ("train", "val", "test"):
-        ds = ManifestCXRDataset(
-            manifest=m,
-            name="chestx-ray14",
-            dataset_path=nih,
-            split=split,
-            label_set="google-four-findings",
-            label_releases=releases,
-            use_cache=False,
-        )
+        common = dict(manifest=m, name="chestx-ray14", dataset_path=nih_root, use_cache=False)
+        ds = ManifestCXRDataset(**common, split=split, label_set="google-four-findings")
         assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}
-
-    with pytest.raises(SystemExit, match="--label-release must name exactly"):
-        tool.verify(argparse.Namespace(manifest=str(out)), paths, {})
-    tool.verify(argparse.Namespace(manifest=str(out)), paths, releases)
+    tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {2 * N_PATIENTS} images reproduced" in capsys.readouterr().out

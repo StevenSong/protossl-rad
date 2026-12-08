@@ -24,7 +24,7 @@ def build_args(out, recipe, report_labels=None):
 def test_pretrain_build_open_verify(toy_pretrain, tmp_path, capsys, monkeypatch):  # noqa: F811
     dataset_paths, export_dir = toy_pretrain
     out = tmp_path / "data-manifests" / "toy-v1"
-    tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths, {})
+    tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths)
     files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
     assert files == [
         "data.csv",
@@ -56,38 +56,38 @@ def test_pretrain_build_open_verify(toy_pretrain, tmp_path, capsys, monkeypatch)
     ds = ManifestCXRDataset(**common, split="train", label_set="chexbert14")
     assert ds.labels.shape == (4, 14) and ds.labels[:2, CM].tolist() == [1, 1] and int(ds.labels[3].sum()) == 0
 
-    tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths, {})
+    tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths)
     assert "OK, 4 images reproduced" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="never overwritten"):
-        tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths, {})
+        tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths)
 
     # other code selecting other images fails verification
     with monkeypatch.context() as mp:
         mp.setattr(tool, "PRETRAIN_VIEWS", ("frontal", "lateral"))
         with pytest.raises(SystemExit):
-            tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths, {})
+            tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths)
     assert "re-derived data.csv differs" in capsys.readouterr().out
 
     # a changed release table fails verification
     (tmp_path / "toy-root" / "meta.csv").write_text("a\n2\n")
     with pytest.raises(SystemExit):
-        tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths, {})
+        tool.verify(argparse.Namespace(manifest=str(out)), dataset_paths)
     assert "release files differ" in capsys.readouterr().out
 
 
 def test_pretrain_needs_report_labels_for_every_dataset(toy_pretrain, tmp_path):  # noqa: F811
     dataset_paths, _ = toy_pretrain
     with pytest.raises(SystemExit, match="--report-labels must name every"):
-        tool.build(build_args(tmp_path / "m", "pretrain"), dataset_paths, {})
+        tool.build(build_args(tmp_path / "m", "pretrain"), dataset_paths)
 
 
 def test_recipes_check_their_datasets(toy_pretrain, tmp_path):  # noqa: F811
     with pytest.raises(SystemExit, match="takes pretraining datasets"):
-        tool.build(build_args(tmp_path / "a", "pretrain", [["brax", "/l"]]), {"brax": "/b"}, {})
+        tool.build(build_args(tmp_path / "a", "pretrain", [["brax", "/l"]]), {"brax": "/b"})
     with pytest.raises(SystemExit, match="takes --dataset brax only"):
-        tool.build(build_args(tmp_path / "b", "brax"), {"mimic-cxr": "/m"}, {})
+        tool.build(build_args(tmp_path / "b", "brax"), {"mimic-cxr": "/m"})
     with pytest.raises(SystemExit, match="takes no --report-labels"):
-        tool.build(build_args(tmp_path / "c", "brax", [["brax", "/l"]]), {"brax": "/b"}, {})
+        tool.build(build_args(tmp_path / "c", "brax", [["brax", "/l"]]), {"brax": "/b"})
 
 
 def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # noqa: F811
@@ -98,7 +98,7 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     Image.fromarray(np.zeros((10, 12), dtype=np.uint8)).save(f"{brax_root}/{small}")
     (tmp_path / "SHA256SUMS.txt").write_text("checksums\n")
     out = tmp_path / "data-manifests" / "brax-v1"
-    tool.build(build_args(out, "brax"), {"brax": brax_root}, {})
+    tool.build(build_args(out, "brax"), {"brax": brax_root})
     assert sorted(p.name for p in out.iterdir()) == ["data.csv", "provenance.json"]  # nothing copied
 
     m = open_data_manifest(str(out))
@@ -131,12 +131,12 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     )
     assert len(sub) == 32 and ((sub.labels == 1).sum(0) > 0).all()  # a held-out positive per label
 
-    tool.verify(argparse.Namespace(manifest=str(out)), {"brax": brax_root}, {})
+    tool.verify(argparse.Namespace(manifest=str(out)), {"brax": brax_root})
     assert "OK, 599 images reproduced" in capsys.readouterr().out
     # other split fractions are another split
     monkeypatch.setattr(_brax_dataset, "SPLIT_FRACTIONS", {"train": 0.6, "val": 0.1, "test": 0.3})
     with pytest.raises(SystemExit):
-        tool.verify(argparse.Namespace(manifest=str(out)), {"brax": brax_root}, {})
+        tool.verify(argparse.Namespace(manifest=str(out)), {"brax": brax_root})
     assert "re-derived data.csv differs" in capsys.readouterr().out
 
 
@@ -151,21 +151,21 @@ def test_brax_subsets_must_nest(brax_root, tmp_path, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(_brax_dataset, "nested_train_subsets", unnested)
     with pytest.raises(ValueError, match="don't nest"):
-        tool.build(build_args(tmp_path / "m", "brax"), {"brax": brax_root}, {})
+        tool.build(build_args(tmp_path / "m", "brax"), {"brax": brax_root})
 
 
 def test_build_checks_label_coverage(toy_pretrain, tmp_path, monkeypatch):  # noqa: F811
     dataset_paths, export_dir = toy_pretrain
     real = tool.PretrainRecipe.derive
 
-    def with_unlabelled_image(self, paths, root, releases):
-        derived = real(self, paths, root, releases)
+    def with_unlabelled_image(self, paths, root):
+        derived = real(self, paths, root)
         extra = derived.table.iloc[:1].assign(image_id="i9", study_id="s9", patient_id="s9")
         return tool.Derived(pd.concat([derived.table, extra]), derived.label_sets, derived.rules)
 
     monkeypatch.setattr(tool.PretrainRecipe, "derive", with_unlabelled_image)
     with pytest.raises(ValueError, match="no labels for 1 toy images"):
-        tool.build(build_args(tmp_path / "m", "pretrain", [["toy", export_dir]]), dataset_paths, {})
+        tool.build(build_args(tmp_path / "m", "pretrain", [["toy", export_dir]]), dataset_paths)
     assert not (tmp_path / "m").exists()
 
 
@@ -173,7 +173,7 @@ def test_provenance_is_json_stable(toy_pretrain, tmp_path):  # noqa: F811
     # verify compares re-derived values with the JSON ones: they must survive a round trip unchanged
     dataset_paths, export_dir = toy_pretrain
     out = tmp_path / "m"
-    tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths, {})
+    tool.build(build_args(out, "pretrain", [["toy", export_dir]]), dataset_paths)
     provenance = json.loads((out / "provenance.json").read_text())
-    derived = tool.RECIPES["pretrain"].derive(dataset_paths, out, {})
+    derived = tool.RECIPES["pretrain"].derive(dataset_paths, out)
     assert json.loads(json.dumps(derived.rules)) == provenance["rules"]

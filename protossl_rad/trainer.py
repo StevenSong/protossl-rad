@@ -10,10 +10,9 @@
         --pretrained-weights <weights> <data> [stage options]
 
 <data> is a data manifest and one of its label sets: --data-manifest <dir> --labels <label set> and --dataset NAME ROOT
-for each of its datasets (a pretrain manifest: upstream, a downstream one: downstream), and --label-release NAME ROOT
-for each label release the label set reads (labels published apart from the images, e.g. Google's NIH expert labels).
-Every stage records the sha256 of its weights and of the manifest's provenance.json in its outputs, which
-protossl_rad.tools.verify_runs checks later. Every stage but compute-embeddings writes its model as protossl_export.pth, the next stage's
+for each of its datasets (a pretrain manifest: upstream, a downstream one: downstream). Every stage records the sha256
+of its weights and of the manifest's provenance.json in its outputs, which protossl_rad.tools.verify_runs checks
+later. Every stage but compute-embeddings writes its model as protossl_export.pth, the next stage's
 --pretrained-weights. Frozen transfer (pila from a ProtoSSL MCR export, rila from a projected SupProto MCR export) is
 learn-prototype-assignments -> project-prototypes-supervised -> compute-embeddings ->
 protossl_rad.tools.probe_embeddings (slurm/ila.sh). learn-prototypes-supervised and project-prototypes-supervised run
@@ -31,7 +30,6 @@ from torch.utils.data import ConcatDataset, DataLoader
 
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import make_manifest_dataset, open_data_manifest
-from protossl_rad.datasets.cxr._manifest_labels import check_label_releases
 from protossl_rad.defines import RAD_DINO_MEAN, RAD_DINO_STD
 from protossl_rad.downstream import assign_prototypes, assigned_supproto, compute_embeddings, preprocessing_transform
 from protossl_rad.models import EXPORT_FORMAT, VisionTransformer, load_pretrained, make_export
@@ -118,8 +116,6 @@ class Data:
         self.upstream = self.manifest.role == "pretrain"
         self.label_set = args.labels
         entry = self.manifest.label_set(self.label_set)
-        self.releases = dict(args.label_release or [])
-        check_label_releases(self.label_set, entry, self.releases)
         self.label_subset = args.label_subset
         self.label_names = list(self.label_subset or entry["label_names"])
         self.train_subset = args.train_subset
@@ -129,7 +125,6 @@ class Data:
             "data_manifest": self.manifest.root,
             "data_manifest_sha256": self.manifest.sha256,
             "datasets": self.paths,
-            "label_releases": self.releases,
             **self.identity(),
         }
 
@@ -169,7 +164,6 @@ class Data:
             build_cache=True,
             label_set=self.label_set,
             label_subset=self.label_subset,
-            label_releases=self.releases,
             train_subset=self.train_subset if split == "train" else None,
         )
 
@@ -506,14 +500,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar=("NAME", "PATH"),
         required=True,
         help="each of the data manifest's datasets and the full path to its root",
-    )
-    parser.add_argument(
-        "--label-release",
-        nargs=2,
-        action="append",
-        metavar=("NAME", "PATH"),
-        help="each label release the label set reads (data manifest label set root release) and the full path to its "
-        "root",
     )
     parser.add_argument(
         "--label-subset",

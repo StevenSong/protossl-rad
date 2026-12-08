@@ -66,10 +66,7 @@ def stage_record(path: str) -> dict:
     return {
         "pipeline_stage": record["pipeline_stage"],
         "inputs": [("weights", record["pretrained_weights"], record["pretrained_weights_sha256"])],
-        "data": {
-            **{k: record[k] for k in ("data_manifest", "data_manifest_sha256", "label_set", "datasets")},
-            "label_releases": record.get("label_releases", {}),  # recorded since label releases exist
-        },
+        "data": {k: record[k] for k in ("data_manifest", "data_manifest_sha256", "label_set", "datasets")},
         "commit": record.get("commit"),
         "slurm_job_id": record.get("slurm_job_id"),
     }
@@ -112,9 +109,7 @@ def check_data(data: dict) -> str:
         return "unchanged, no label set"
     entry = manifest.label_set(data["label_set"])
     for name, path in data["datasets"].items():
-        read_raw_labels(
-            entry, name, manifest_root=manifest.root, dataset_path=path, release_paths=data["label_releases"]
-        )
+        read_raw_labels(entry, name, manifest_root=manifest.root, dataset_path=path)
     return f"unchanged, label set {data['label_set']}'s files unchanged"
 
 

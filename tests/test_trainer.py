@@ -46,12 +46,11 @@ def encode_uncertain_unknown(raw: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(np.where(raw == 1, 1, np.where(raw == -1, UNKNOWN_LABEL, 0)), raw.index, raw.columns)
 
 
-def write_toy_manifest(root, images, name, role, unknown, label_set="toy", release=None):
+def write_toy_manifest(root, images, name, role, unknown, label_set="toy"):
     """
     a data manifest of 2 images per patient, every label with positives and negatives, and (unknown) one uncertain
     label (UNKNOWN_LABEL by the "toy" label set's encoding); label set "toy-negative" reads the same file uncertain ->
-    0. release: a directory to publish the labels in as label release "toy-release" instead of under sources/.
-    returns the trainer's data options
+    0. returns the trainer's data options
     """
     rows, raw = [], {}
     for split, (n, seed) in SPLITS.items():
@@ -86,13 +85,10 @@ def write_toy_manifest(root, images, name, role, unknown, label_set="toy", relea
     root.mkdir(parents=True)
     table = pd.DataFrame(rows)
     (root / DATA_FILE).write_bytes(data_table_bytes(table))
-    base = root if release is None else release
-    rel = f"sources/{name}/labels.csv" if release is None else "labels.csv"
-    (base / rel).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(list(raw.values()), pd.Index(list(raw), name="image_id"), LABELS).to_csv(base / rel)
-    source = {"root": "manifest", "path": rel, "reader": "test-csv", "files": {rel: file_sha256(base / rel)}}
-    if release is not None:
-        source.update(root="release", release="toy-release")
+    rel = f"sources/{name}/labels.csv"
+    (root / rel).parent.mkdir(parents=True)
+    pd.DataFrame(list(raw.values()), pd.Index(list(raw), name="image_id"), LABELS).to_csv(root / rel)
+    source = {"root": "manifest", "path": rel, "reader": "test-csv", "files": {rel: file_sha256(root / rel)}}
     entry = dict(label_names=LABELS, key="image_id", coding="chexbert", datasets={name: source})
     provenance = {
         "format": DATA_MANIFEST_FORMAT,
@@ -103,11 +99,18 @@ def write_toy_manifest(root, images, name, role, unknown, label_set="toy", relea
             "toy": {**entry, "encoding": "test-uncertain-unknown"},
             "toy-negative": {**entry, "encoding": "chexbert-uncertain-negative"},
         },
-        "files": {str(p.relative_to(root)): file_sha256(p) for p in sorted(root.rglob("*")) if p.is_file()},
+        "files": {DATA_FILE: file_sha256(root / DATA_FILE), rel: file_sha256(root / rel)},
     }
     (root / PROVENANCE_FILE).write_text(json.dumps(provenance))
-    releases = [] if release is None else ["--label-release", "toy-release", str(release)]
-    return ["--data-manifest", str(root), "--labels", label_set, "--dataset", name, str(images), *releases]
+    return [
+        "--data-manifest",
+        str(root),
+        "--labels",
+        label_set,
+        "--dataset",
+        name,
+        str(images),
+    ]
 
 
 @pytest.fixture
@@ -655,23 +658,3 @@ def test_stages_read_the_weights_latest_pointed_to_at_the_start(tmp_path, toy_do
     assert meta["pretrained_weights"] == str(latest) and meta["pretrained_weights_realpath"] == first[0]
     assert meta["pretrained_weights_sha256"] == first[1]
     assert torch.load(tmp_path / "assign" / "assignment.pt", weights_only=True)["association_matrix"].shape[0] == 12
-
-
-def test_labels_from_a_label_release(tmp_path, toy_env, capsys):
-    # a label set in a label release: every stage needs its root (--label-release) and records it, verify_runs reads it
-    release = tmp_path / "release"
-    data = write_toy_manifest(
-        tmp_path / "m", tmp_path / "images", DOWNSTREAM, "downstream", unknown=True, release=release
-    )
-    source = make_source_export(tmp_path / "source.pth")
-    without = data[: data.index("--label-release")]
-    with pytest.raises(ValueError, match="reads label releases"):
-        stage("learn-prototype-assignments", tmp_path / "a0", source, without, "--n-prototypes-per-label", "2")
-    assigned = stage("learn-prototype-assignments", tmp_path / "a", source, data, "--n-prototypes-per-label", "2")
-    meta = torch.load(assigned[0], map_location="cpu", weights_only=True)["meta"]
-    assert meta["label_releases"] == {"toy-release": str(release)}
-    capsys.readouterr()
-    assert verify_runs.verify([str(tmp_path / "a")]) == []
-    assert "label set toy's files unchanged" in capsys.readouterr().out
-    (release / "labels.csv").write_text("changed")
-    assert len(verify_runs.verify([str(tmp_path / "a")])) == 1

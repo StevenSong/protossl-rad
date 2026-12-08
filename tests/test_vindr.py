@@ -116,7 +116,7 @@ def test_vindr_build_open_verify(vindr_root, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(_vindr_dataset, "TRAIN_VAL_FRACTIONS", {"train": 0.8, "val": 0.2})
     out = tmp_path / "data-manifests" / "vindr-v1"
     paths = {"vindr-cxr": vindr_root}
-    tool.build(argparse.Namespace(out=str(out), recipe="vindr", report_labels=None, allow_dirty=True), paths, {})
+    tool.build(argparse.Namespace(out=str(out), recipe="vindr", report_labels=None, allow_dirty=True), paths)
     m = open_data_manifest(str(out))
     assert sorted(m.label_sets) == ["vindr-non-overlap", "vindr-overlap"]
     assert m.label_set("vindr-overlap")["label_names"] == list(OVERLAP)
@@ -127,5 +127,5 @@ def test_vindr_build_open_verify(vindr_root, tmp_path, capsys, monkeypatch):
             )
             assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}
     assert ds[0]["image"].size == (24, 20)  # decoded by the DICOM reader
-    tool.verify(argparse.Namespace(manifest=str(out)), paths, {})
+    tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {N_TRAIN + N_TEST} images reproduced" in capsys.readouterr().out
