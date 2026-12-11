@@ -1,6 +1,6 @@
 # a DINOv2 ViT without the dinov2 package, for downstream (SupProto) use of ProtoSSL weights. parameter names match
 # dinov2.models.vision_transformer.DinoVisionTransformer with flat blocks (blocks.{i}.*), so released DINOv2 checkpoints
-# and ProtoSSL exports load strictly. no masking, register tokens, stochastic depth or xformers
+# and ProtoSSL exports load strictly. no masking, register tokens or xformers
 
 import math
 
@@ -44,6 +44,14 @@ class Mlp(nn.Module):
         return self.fc2(self.act(self.fc1(x)))
 
 
+def drop_path(x: torch.Tensor, rate: float, training: bool) -> torch.Tensor:
+    # stochastic depth (DINOv2's / timm's DropPath): zero a residual branch per sample, rescale the kept ones
+    if rate == 0 or not training:
+        return x
+    keep = x.new_empty((x.shape[0],) + (1,) * (x.ndim - 1)).bernoulli_(1 - rate)
+    return x * keep / (1 - rate)
+
+
 class LayerScale(nn.Module):
     def __init__(self, dim: int, init_value: float):
         super().__init__()
@@ -72,17 +80,19 @@ class Block(nn.Module):
         self.norm2 = nn.LayerNorm(dim, eps=1e-6)
         self.mlp = Mlp(dim, int(dim * mlp_ratio), bias=ffn_bias)
         self.ls2 = LayerScale(dim, layerscale) if layerscale else nn.Identity()
+        self.drop_path_rate = 0.0  # stochastic depth rate of both residual branches, VisionTransformer.set_drop_path
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.ls1(self.attn(self.norm1(x)))
-        return x + self.ls2(self.mlp(self.norm2(x)))
+        x = x + drop_path(self.ls1(self.attn(self.norm1(x))), self.drop_path_rate, self.training)
+        return x + drop_path(self.ls2(self.mlp(self.norm2(x))), self.drop_path_rate, self.training)
 
 
 class VisionTransformer(nn.Module):
     """
     DINOv2 ViT, same outputs as DinoVisionTransformer.forward_features (eval mode, no xformers) for the same weights,
     including the positional embedding interpolation for other image sizes. parameters are not initialized for
-    training from scratch, the model is meant to load weights
+    training from scratch, the model is meant to load weights. stochastic depth (set_drop_path) applies in train
+    mode only and has no parameters, so it isn't part of an export's ViT config
     """
 
     def __init__(
@@ -126,6 +136,11 @@ class VisionTransformer(nn.Module):
             for _ in range(depth)
         )
         self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
+
+    def set_drop_path(self, rate: float) -> None:
+        # DINOv2's and timm's default schedule: the rate rises linearly with depth, from 0 at the first block to rate
+        for block, r in zip(self.blocks, torch.linspace(0, rate, len(self.blocks)).tolist()):
+            block.drop_path_rate = r
 
     def interpolate_pos_encoding(self, n_patches: int, height: int, width: int, dtype: torch.dtype) -> torch.Tensor:
         # as DinoVisionTransformer.interpolate_pos_encoding, including its shortcut and interpolate_offset workaround

@@ -5,10 +5,13 @@
 # on the training images, the projection's search, the embeddings); the assignment and the probe run on the CPU. Run it
 # through slurm/submit.sh:
 #
-#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <dataset>/<experiment> <seed> <export> \
+#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <export> \
 #     --data-manifest <downstream data manifest> --labels <label set> --dataset <downstream dataset> <its root> \
 #     [other trainer options, e.g. --train-subset 256, --n-prototypes-per-label 14]
 #
+# --fine-tune then runs ProtoSSL's <experiment>-ft as well, from the assigned export: learn-prototypes-supervised
+# (downstream: backbone and bank fine-tuned until validation stops improving) -> project-prototypes-supervised ->
+# compute-embeddings -> linear-probe, in <dataset>/<experiment>-ft/, with the same trainer options.
 # <experiment> as ProtoSSL's, e.g. protossl-mcr-pila (from a ProtoSSL MCR export), supproto-mcr-rila (from a projected
 # SupProto MCR export); <dataset> the downstream data, a training subset as a suffix (brax-256). <seed> is every
 # stage's --seed and the probe's --random-seed. Each stage is a stage run (protossl_rad.tools.stage_runs) in
@@ -20,8 +23,10 @@ set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
   { echo "run through slurm/submit.sh (needs a Slurm job and slurm/job.sh's env)" >&2; exit 1; }
-usage="usage: slurm/ila.sh <dataset>/<experiment> <seed> <export> <trainer options, without --pipeline-stage,
-  --output-dir, --pretrained-weights and --seed>"
+usage="usage: slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <export> <trainer options, without
+  --pipeline-stage, --output-dir, --pretrained-weights and --seed>"
+fine_tune=
+[[ ${1:-} == --fine-tune ]] && { fine_tune=1; shift; }
 (($# >= 3)) || { echo "$usage" >&2; exit 1; }
 run=$1 seed=$2 weights=$3
 shift 3
@@ -73,7 +78,7 @@ run_stage() { # stage, module, its output option, its other options
     dest=
     return
   fi
-  out=$root/staging/$SLURM_JOB_ID/$name
+  out=$root/staging/$SLURM_JOB_ID/${run#*/}/$name # an experiment and its -ft share stage names
   mkdir -p "$out"
   echo "$run $name: running, publishing to $dest"
   python -m "$module" "$@" "$output" "$out"
@@ -83,11 +88,23 @@ run_stage() { # stage, module, its output option, its other options
 }
 
 trainer=(protossl_rad.trainer --output-dir --seed "$seed")
+evaluate() { # source stage, trainer options: the bank of its latest export projected, embedded, probed
+  local source=$1
+  shift
+  run_stage project-prototypes-supervised "${trainer[@]}" --pipeline-stage project-prototypes-supervised \
+    --pretrained-weights "$runs/$source/latest/protossl_export.pth" "$@"
+  run_stage compute-embeddings "${trainer[@]}" --pipeline-stage compute-embeddings \
+    --pretrained-weights "$runs/project-prototypes-supervised/latest/protossl_export.pth" "$@"
+  run_stage linear-probe protossl_rad.tools.probe_embeddings --output-path \
+    --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed"
+}
 run_stage learn-prototype-assignments "${trainer[@]}" --pipeline-stage learn-prototype-assignments \
   --pretrained-weights "$weights" "$@"
-run_stage project-prototypes-supervised "${trainer[@]}" --pipeline-stage project-prototypes-supervised \
-  --pretrained-weights "$runs/learn-prototype-assignments/latest/protossl_export.pth" "$@"
-run_stage compute-embeddings "${trainer[@]}" --pipeline-stage compute-embeddings \
-  --pretrained-weights "$runs/project-prototypes-supervised/latest/protossl_export.pth" "$@"
-run_stage linear-probe protossl_rad.tools.probe_embeddings --output-path \
-  --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed"
+evaluate learn-prototype-assignments "$@"
+if [[ -n $fine_tune ]]; then
+  assigned=$runs/learn-prototype-assignments/latest/protossl_export.pth
+  run=$run-ft runs=$runs-ft
+  run_stage learn-prototypes-supervised "${trainer[@]}" --pipeline-stage learn-prototypes-supervised \
+    --pretrained-weights "$assigned" "$@"
+  evaluate learn-prototypes-supervised "$@"
+fi

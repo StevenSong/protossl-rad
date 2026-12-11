@@ -93,3 +93,21 @@ def test_roundtrip_tie_tolerance(tmp_path):
     assert projected.tie_tolerance == 1e-4 and info["prototype_bank"]["tie_tolerance"] == 1e-4
     _, plain, info = load_pretrained(str(tmp_path / "plain.pth"))
     assert plain.tie_tolerance is None and "tie_tolerance" not in info["prototype_bank"]
+
+
+def test_drop_path():
+    # stochastic depth: train mode only, rising linearly with depth, no parameters
+    torch.manual_seed(0)
+    vit = VisionTransformer(img_size=56, patch_size=14, embed_dim=32, depth=3, num_heads=4, layerscale=1.0)
+    x = torch.randn(8, 3, 56, 56)
+    vit.eval()
+    reference = vit(x)["x_norm_patchtokens"]
+    n_params = len(list(vit.parameters()))
+    vit.set_drop_path(0.5)
+    assert [b.drop_path_rate for b in vit.blocks] == [0.0, 0.25, 0.5]
+    assert len(list(vit.parameters())) == n_params
+    torch.testing.assert_close(vit(x)["x_norm_patchtokens"], reference)
+    vit.train()
+    assert not torch.allclose(vit(x)["x_norm_patchtokens"], reference)
+    vit.set_drop_path(0.0)
+    torch.testing.assert_close(vit(x)["x_norm_patchtokens"], reference)

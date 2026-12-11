@@ -268,8 +268,11 @@ def test_stages_check_their_inputs(tmp_path, toy_downstream):
     source = make_source_export(tmp_path / "source.pth")
     with pytest.raises(ValueError, match="no label-specific bank"):
         stage("project-prototypes-supervised", tmp_path / "b", source, toy_downstream)
-    with pytest.raises(ValueError, match="downstream dataset"):
+    with pytest.raises(ValueError, match="no label-specific bank"):
         stage("learn-prototypes-supervised", tmp_path / "c", source, toy_downstream)
+    torch.save(VisionTransformer(**VIT).state_dict(), tmp_path / "weights.pth")  # backbone weights, not an export
+    with pytest.raises(ValueError, match="supproto-direct"):
+        stage("learn-prototypes-supervised", tmp_path / "c2", (str(tmp_path / "weights.pth"),), toy_downstream)
     (tmp_path / "d").mkdir()
     (tmp_path / "d" / "x").touch()
     with pytest.raises(FileExistsError):
@@ -348,6 +351,44 @@ def test_learn_prototypes_supervised_from_an_export(tmp_path, toy_pretrain, monk
     monkeypatch.setattr(trainer, "DINOV2_PREPROCESSING", {**PREPROCESSING, "image_size": 518})
     with pytest.raises(ValueError, match="preprocessing"):
         learn_from(assigned, tmp_path / "c", toy_pretrain)
+
+
+def test_fine_tune_stages_end_to_end(tmp_path, toy_env, monkeypatch):
+    # ProtoSSL's -ft arm on downstream data: assigned export -> learn-prototypes-supervised (plateau schedule, early
+    # stopping, ProtoViT's drop path) -> project-prototypes-supervised -> compute-embeddings
+    monkeypatch.setattr(trainer, "DINOV2_PREPROCESSING", PREPROCESSING)
+    monkeypatch.setattr(trainer, "train_transform", lambda: preprocessing_transform(PREPROCESSING))
+    data = write_toy_manifest(
+        tmp_path / "manifest", tmp_path / "images", DOWNSTREAM, "downstream", unknown=False, label_set="toy-negative"
+    )
+    source = make_source_export(tmp_path / "source.pth")
+    assigned = stage("learn-prototype-assignments", tmp_path / "assign", source, data, "--n-prototypes-per-label", "2")
+    tuned = stage(
+        "learn-prototypes-supervised", tmp_path / "ft", assigned, data, "--max-epochs", "3", "--plateau-patience", "0"
+    )
+    metrics = read_metrics(tmp_path / "ft")
+    epochs = [m for m in metrics if m["event"] == "epoch"]
+    assert 1 <= len(epochs) <= 3 and all(m["val_images"] == 8 for m in epochs)
+    _, bank, info = load_pretrained(tuned[0])
+    _, assigned_bank, _ = load_pretrained(assigned[0])
+    assert not torch.equal(bank.prototypes, assigned_bank.prototypes)
+    meta = info["meta"]
+    config = meta["train_config"]
+    assert config["schedule"] == "plateau" and config["drop_path_rate"] == trainer.FINE_TUNE_DROP_PATH_RATE
+    assert config["max_epochs"] == 3 and config["plateau_patience"] == 0
+    assert meta["selected_epoch"] == min(range(len(epochs)), key=lambda i: epochs[i]["val_loss"])
+    assert meta["source_meta"]["objective"] == "assigned" and meta["n_prototypes_per_label"] == 2
+    projected = stage("project-prototypes-supervised", tmp_path / "project", tuned, data)
+    stage("compute-embeddings", tmp_path / "embed", projected, data)
+    embeddings = torch.load(tmp_path / "embed" / "embeddings.pt", weights_only=False)
+    assert embeddings["train"]["embeddings"].shape == (16, 6)
+    assert embeddings["meta"]["source_meta"]["train_config"]["schedule"] == "plateau"  # the projection keeps the meta
+    # upstream keeps SupProto MCR's ProtoViT schedule without drop path
+    args = trainer.parse_args(
+        ["--pipeline-stage", "learn-prototypes-supervised", "--output-dir", "x", "--pretrained-weights", "w", *data]
+    )
+    assert trainer.learn_config(args, upstream=True).schedule == "protovit"
+    assert trainer.learn_config(args, upstream=True).drop_path_rate == 0.0
 
 
 def test_label_subset(tmp_path, toy_downstream):

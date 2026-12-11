@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import replace
 
 import pytest
 import torch
@@ -148,6 +149,7 @@ def test_train_end_to_end(tmp_path):
     epochs = [m for m in metrics if m["event"] == "epoch"]
     assert [m["epoch"] for m in epochs] == [0, 1, 2]
     assert all(m["val_images"] == 6 and set(m["val_auroc"]) == {"a", "b", "c"} for m in epochs)
+    assert all(m["val_loss"] == pytest.approx(m["val_loss"]) for m in epochs)  # finite
     assert final == epochs[-1]
     assert not any(m["event"] == "project" for m in metrics) and metrics[-1]["event"] == "export"
 
@@ -210,6 +212,61 @@ def test_project_from_the_export_matches_the_trained_model(tmp_path):
         assert torch.equal(v, b[k]) if isinstance(v, torch.Tensor) else v == b[k], k
 
 
+def test_train_plateau_schedule(tmp_path, monkeypatch):
+    # ProtoSSL's fine-tuning: the joint lrs from the start, x0.1 after plateau_patience epochs without a lower
+    # val_loss, early stopping after early_stopping_patience such epochs, the model of the lowest val_loss exported
+    from protossl_rad.supproto import _train
+
+    losses, states = iter([3.0, 2.0, 2.5, 2.4, 2.6, 1.0]), []
+
+    def validate(run, dataset, pos_weight):
+        states.append({k: v.clone() for k, v in run.model.state_dict().items()})
+        return {"val_loss": next(losses)}
+
+    monkeypatch.setattr(_train._Run, "validate", validate)
+    model = make_model()
+    last_layer = model.last_layer.weight.clone()
+    config = TrainConfig(
+        schedule="plateau",
+        plateau_patience=1,
+        early_stopping_patience=3,
+        drop_path_rate=0.1,
+        batch_size_per_gpu=4,
+        num_workers=0,
+        autocast_dtype=None,
+        log_every=2,
+    )
+    run_train(model, Toy(10), tmp_path, val=Toy(6, seed=1), config=config)
+    metrics = read_metrics(tmp_path)
+    epochs = [m for m in metrics if m["event"] == "epoch"]
+    assert [m["epoch"] for m in epochs] == [0, 1, 2, 3, 4]  # stopped before the 6th loss
+    assert [m["epochs_without_improvement"] for m in epochs] == [0, 0, 1, 2, 3]
+    assert all(m["selected_epoch"] == (0 if m["epoch"] == 0 else 1) for m in epochs)
+    train_records = [m for m in metrics if m["event"] == "train"]
+    assert all(m["stage"] == "joint" for m in train_records)
+    joint = PROTOVIT_LRS["joint"]["backbone"]
+    assert [m["lr_backbone"] for m in train_records] == pytest.approx([joint] * 4 + [0.1 * joint])
+    assert metrics[0]["images_seen"] is None
+    # the model in place and exported is epoch 1's, its last layer untrained
+    for k, v in model.state_dict().items():
+        assert torch.equal(v, states[1][k]), k
+    assert torch.equal(model.last_layer.weight, last_layer)
+    trained, info = reload(tmp_path / "protossl_export.pth")
+    torch.testing.assert_close(trained.bank.prototypes, states[1]["bank.prototypes"])
+    assert info["meta"]["selected_epoch"] == 1 and info["meta"]["selected_val_loss"] == 2.0
+    assert info["meta"]["epochs"] == 5 and info["meta"]["train_config"]["drop_path_rate"] == 0.1
+    assert [b.drop_path_rate for b in model.backbone.blocks] == pytest.approx([0.0, 0.1])
+
+    # max_epochs ends it too
+    losses = iter([3.0, 2.0, 1.0])
+    run_train(make_model(), Toy(10), tmp_path / "max", val=Toy(6, seed=1), config=replace(config, max_epochs=2))
+    assert [m["epoch"] for m in read_metrics(tmp_path / "max") if m["event"] == "epoch"] == [0, 1]
+    with pytest.raises(ValueError, match="validation"):
+        run_train(make_model(), Toy(10), tmp_path / "noval", config=config)
+    with pytest.raises(ValueError, match="schedule"):
+        run_train(make_model(), Toy(10), tmp_path / "bad", config=replace(config, schedule="cosine"))
+
+
 def test_train_rejects_bad_inputs(tmp_path):
     data = Toy(8)
     with pytest.raises(ValueError, match="labels"):
@@ -241,6 +298,11 @@ def _ddp_worker(rank, world, port, out):
         run_project(model, data, f"{out}/project", val=Toy(5, seed=1))
         state = {"bank": model.bank.prototypes.detach(), "backbone": model.backbone.state_dict()}
         torch.save(state, f"{out}/rank{rank}.pt")
+        # the plateau schedule: every rank stops and keeps the same epoch (val_loss is all-reduced)
+        model = make_model()
+        config = replace(CONFIG, schedule="plateau", max_epochs=4, plateau_patience=0, early_stopping_patience=2)
+        run_train(model, data, f"{out}/plateau", val=Toy(5, seed=1), config=config)
+        torch.save(model.state_dict(), f"{out}/plateau-rank{rank}.pt")
     finally:
         dist.destroy_process_group()
 
@@ -261,3 +323,10 @@ def test_train_and_project_ddp(tmp_path):
     assert projection["val_images"] == 5 and projection["projected"] == N_LABELS * PPL
     _, bank, _ = load_pretrained(str(tmp_path / "project" / "protossl_export.pth"))
     torch.testing.assert_close(bank.prototypes, a["bank"])
+    a, b = (torch.load(tmp_path / f"plateau-rank{r}.pt", weights_only=True) for r in range(2))
+    for k in a:
+        torch.testing.assert_close(a[k], b[k])
+    _, bank, info = load_pretrained(str(tmp_path / "plateau" / "protossl_export.pth"))
+    torch.testing.assert_close(bank.prototypes, a["bank.prototypes"])
+    epochs = [m for m in read_metrics(tmp_path / "plateau") if m["event"] == "epoch"]
+    assert info["meta"]["selected_epoch"] == min(range(len(epochs)), key=lambda i: epochs[i]["val_loss"])

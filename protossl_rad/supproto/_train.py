@@ -1,6 +1,7 @@
 """
 SupProto (the ProtoViT arm of the MCR comparison), as two stages of ProtoSSL's pipeline:
-    learn-prototypes-supervised    train(): ProtoViT's warm and joint stages on binary multi-label targets
+    learn-prototypes-supervised    train(): ProtoViT's warm and joint stages on binary multi-label targets, or
+                                   (schedule "plateau", ProtoSSL's -ft) its joint stage until validation stops improving
     project-prototypes-supervised  project(): one class-restricted push (projection) over the training images
 each writing its model as a protossl-vit-v1 export. ProtoViT's slots stage (no slots here) and last-layer stage are
 not run: downstream trains its own classifier on the transferred bank.
@@ -32,8 +33,20 @@ EXPORT_NAME = "protossl_export.pth"
 REPRODUCED = 1e-3
 
 
+SCHEDULES = ("protovit", "plateau")
+
+
 @dataclass(frozen=True)
 class TrainConfig:
+    # "protovit": warm_epochs + joint_epochs (below). "plateau": ProtoSSL's ECG fine-tuning (configs/
+    # target-guided-14ppl.yaml) on ProtoViT's joint stage: from epoch 0 the joint lrs, x plateau_factor after
+    # plateau_patience epochs without a lower validation loss, stopping after early_stopping_patience such epochs
+    # (or max_epochs); the model of the lowest validation loss is the stage's
+    schedule: str = "protovit"
+    max_epochs: int = 1000
+    plateau_patience: int = 3
+    plateau_factor: float = 0.1
+    early_stopping_patience: int = 10
     # ProtoViT trains 5 warm + 10 joint epochs, stepping the joint lr x0.1 after 5 of them. the defaults keep those
     # proportions over ProtoSSL MCR's 50 epochs at its global batch of 320 (4 GPUs x 80)
     warm_epochs: int = 17
@@ -51,6 +64,8 @@ class TrainConfig:
     # together only down to cosine 0.7, so with the cap they settle in [0.7, 0.9]. 0 = ProtoViT's, pulls toward 1
     coherence_margin: float = 0.3
     pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
+    # the backbone's stochastic depth (ProtoViT's backbones: 0.1); SupProto MCR trained without
+    drop_path_rate: float = 0.0
     autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
     log_every: int = 50
     max_batches: int | None = None  # smoke tests: caps the batches of every epoch, validation and the projection
@@ -151,19 +166,39 @@ class _Run:
         # every rank's own images, without DistributedSampler's padding (repeated images would skew the metrics)
         return Subset(dataset, range(self.rank, len(dataset), self.world))  # type: ignore[arg-type]
 
+    def losses(self, logits: torch.Tensor, match, labels: torch.Tensor, pos_weight: torch.Tensor | None) -> dict:
+        # the training loss terms, weighted (the loss is their sum)
+        return supproto_losses(
+            self.model,
+            logits.float(),
+            match,
+            labels,
+            weights=self.config.weights,
+            pos_weight=pos_weight,
+            subprototype_max_cos=self.config.subprototype_max_cos,
+            coherence_margin=self.config.coherence_margin,
+        )
+
     @torch.no_grad()
     def validate(self, dataset: Dataset, pos_weight: torch.Tensor | None) -> dict:
         model = self.model
         model.eval()
         scores, labels = [], []
+        # the training loss summed over batches, weighted by batch size (as Lightning's val_loss)
+        loss_sum = torch.zeros(2, device=self.device)
         for batch in self.capped(self.loader(self.shard(dataset), shuffle=False)):
             images = batch["image"].to(self.device, non_blocking=True)
+            batch_labels = batch["label"].to(self.device)
             with _autocast(self.device, self.config.autocast_dtype):
-                logits, _ = model(images)
+                logits, match = model(images)
             logits = logits.float()
+            loss = torch.stack(list(self.losses(logits, match, batch_labels, pos_weight).values())).sum()
+            loss_sum += torch.stack([loss * len(images), loss.new_tensor(len(images))])
             # each label's positive-class log-odds
             scores.append(logits[..., 1] - logits[..., 0])
-            labels.append(batch["label"].to(self.device))
+            labels.append(batch_labels)
+        if dist.is_available() and dist.is_initialized():
+            dist.all_reduce(loss_sum)
         n_labels = model.n_labels
         scores = torch.cat(scores) if scores else torch.empty(0, n_labels, device=self.device)
         labels = torch.cat(labels) if labels else torch.empty(0, n_labels, dtype=torch.long, device=self.device)
@@ -172,6 +207,7 @@ class _Run:
         per_label = auroc(scores.cpu(), labels.cpu()).float()
         return {
             "val_images": scores.shape[0],
+            "val_loss": float(loss_sum[0] / loss_sum[1]),
             "val_crs_ent": float(multilabel_cross_entropy(logits, labels.long(), pos_weight)),
             "val_macro_auroc": float(per_label.nanmean()),
             "val_auroc": dict(zip(self.label_names, per_label.tolist())),
@@ -196,7 +232,8 @@ def train(
     the learn-prototypes-supervised stage: train a SupProto model in place, under DDP if torch.distributed is
     initialized (each rank passes the same datasets and an identically initialized model on its own device). writes
     to output_dir (on rank 0): metrics.jsonl and protossl_export.pth (protossl-vit-v1 of the latent, not projected
-    bank; meta records the objective, labels and training). returns the last epoch's record.
+    bank; meta records the objective, labels and training). returns the last epoch's record. under the plateau
+    schedule the model (in place and exported) is the epoch of the lowest validation loss, selected_epoch in meta
 
     :param train_dataset: augmented training images, {"image", "label"} items
     :param train_labels: (N, L) its binary labels, for pos_weight
@@ -206,6 +243,10 @@ def train(
     :param preprocessing: the export's {"image_size", "mean", "std"}
     :param meta: provenance recorded in the export (e.g. label set, pretrained weights, commit)
     """
+    if config.schedule not in SCHEDULES:
+        raise ValueError(f"unknown schedule {config.schedule}, expected one of {SCHEDULES}")
+    if config.schedule == "plateau" and val_dataset is None:
+        raise ValueError("the plateau schedule needs validation images")
     if len(label_names) != model.n_labels or train_labels.shape[1] != model.n_labels:
         raise ValueError(
             f"the model has {model.n_labels} labels, got {len(label_names)} names, labels {tuple(train_labels.shape)}"
@@ -215,6 +256,7 @@ def train(
     # model init (the caller's seed) is the same on every rank, augmentation draws differ per rank
     torch.manual_seed(config.seed + run.rank)
     model.to(device)
+    model.backbone.set_drop_path(config.drop_path_rate)
     pos_weight = label_pos_weight(train_labels).to(device) if config.pos_weight else None
 
     # warm and joint train the same parameters (the last layer stays at its class connections), so one DDP wrapper
@@ -230,6 +272,7 @@ def train(
     )
     loader = run.loader(train_dataset, shuffle=True, sampler=sampler)
     iters_per_epoch = len(loader) if config.max_batches is None else min(len(loader), config.max_batches)
+    planned_epochs = config.warm_epochs + config.joint_epochs if config.schedule == "protovit" else None
     run.log(
         {
             "event": "start",
@@ -237,86 +280,108 @@ def train(
             "global_batch": run.world * config.batch_size_per_gpu,
             "train_images": len(train_dataset),  # type: ignore[arg-type]
             "iters_per_epoch": iters_per_epoch,
-            "images_seen": (config.warm_epochs + config.joint_epochs)
-            * iters_per_epoch
-            * run.world
-            * config.batch_size_per_gpu,
+            "images_seen": None
+            if planned_epochs is None
+            else planned_epochs * iters_per_epoch * run.world * config.batch_size_per_gpu,
             "pos_weight": None if pos_weight is None else pos_weight.tolist(),
             "config": asdict(config),
         }
     )
 
     epoch, iteration = 0, 0
-    record: dict = {}
     start = time.time()
-    for stage, n_epochs in (("warm", config.warm_epochs), ("joint", config.joint_epochs)):
-        if n_epochs == 0:
-            continue
+
+    def train_epoch(stage: str, optimizer: torch.optim.Optimizer) -> dict:
+        # one epoch of a stage, then the epoch record (bank statistics, validation)
+        nonlocal epoch, iteration
         model.set_stage(stage)
         assert [n for n, p in model.named_parameters() if p.requires_grad] == trainable
-        # a fresh optimizer per stage, as ProtoViT's separate warm and joint optimizers
-        optimizer = torch.optim.AdamW(param_groups(model, stage))
-        scheduler = None
-        if stage == "joint":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer, step_size=config.joint_lr_step_epochs, gamma=config.joint_lr_gamma
-            )
-        for _ in range(n_epochs):
-            sampler.set_epoch(epoch)
-            ddp.train()
-            window, window_iters, window_start = None, 0, time.time()
-            for batch in run.capped(loader):
-                images = batch["image"].to(device, non_blocking=True)
-                labels = batch["label"].to(device, non_blocking=True)
-                with _autocast(device, config.autocast_dtype):
-                    logits, match = ddp(images)
-                terms = supproto_losses(
-                    model,
-                    logits.float(),
-                    match,
-                    labels,
-                    weights=config.weights,
-                    pos_weight=pos_weight,
-                    subprototype_max_cos=config.subprototype_max_cos,
-                    coherence_margin=config.coherence_margin,
-                )
-                loss = torch.stack(list(terms.values())).sum()
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                optimizer.step()
-                iteration += 1
+        sampler.set_epoch(epoch)
+        ddp.train()
+        window, window_iters, window_start = None, 0, time.time()
+        for batch in run.capped(loader):
+            images = batch["image"].to(device, non_blocking=True)
+            labels = batch["label"].to(device, non_blocking=True)
+            with _autocast(device, config.autocast_dtype):
+                logits, match = ddp(images)
+            terms = run.losses(logits, match, labels, pos_weight)
+            loss = torch.stack(list(terms.values())).sum()
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            iteration += 1
 
-                values = torch.stack([loss.detach(), *(t.detach() for t in terms.values())]).float()
-                window = values if window is None else window + values
-                window_iters += 1
-                if window_iters == config.log_every or iteration % iters_per_epoch == 0:
-                    mean = _all_reduce_mean(window / window_iters)
-                    if not torch.isfinite(mean).all():
-                        raise FloatingPointError(f"non-finite loss at iteration {iteration}: {mean.tolist()}")
-                    elapsed = time.time() - window_start
-                    run.log(
-                        {
-                            "event": "train",
-                            "stage": stage,
-                            "epoch": epoch,
-                            "iteration": iteration,
-                            **dict(zip(["loss", *terms], mean.tolist())),
-                            **{f"lr_{g['name']}": g["lr"] for g in optimizer.param_groups},
-                            "images_per_s": window_iters * run.world * config.batch_size_per_gpu / elapsed,
-                            **run.memory(),
-                            "elapsed_s": time.time() - start,
-                        }
-                    )
-                    window, window_iters, window_start = None, 0, time.time()
-            if scheduler is not None:
-                scheduler.step()
-            record = {"event": "epoch", "stage": stage, "epoch": epoch, "iteration": iteration}
-            record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
-            if val_dataset is not None:
-                record |= run.validate(val_dataset, pos_weight)
-            record["elapsed_s"] = time.time() - start
+            values = torch.stack([loss.detach(), *(t.detach() for t in terms.values())]).float()
+            window = values if window is None else window + values
+            window_iters += 1
+            if window_iters == config.log_every or iteration % iters_per_epoch == 0:
+                mean = _all_reduce_mean(window / window_iters)
+                if not torch.isfinite(mean).all():
+                    raise FloatingPointError(f"non-finite loss at iteration {iteration}: {mean.tolist()}")
+                elapsed = time.time() - window_start
+                run.log(
+                    {
+                        "event": "train",
+                        "stage": stage,
+                        "epoch": epoch,
+                        "iteration": iteration,
+                        **dict(zip(["loss", *terms], mean.tolist())),
+                        **{f"lr_{g['name']}": g["lr"] for g in optimizer.param_groups},
+                        "images_per_s": window_iters * run.world * config.batch_size_per_gpu / elapsed,
+                        **run.memory(),
+                        "elapsed_s": time.time() - start,
+                    }
+                )
+                window, window_iters, window_start = None, 0, time.time()
+        record = {"event": "epoch", "stage": stage, "epoch": epoch, "iteration": iteration}
+        record |= {f"bank_{k}": float(v) for k, v in model.bank.statistics().items()}
+        if val_dataset is not None:
+            record |= run.validate(val_dataset, pos_weight)
+        epoch += 1
+        return record
+
+    record: dict = {}
+    selected: dict = {}
+    if config.schedule == "protovit":
+        for stage, n_epochs in (("warm", config.warm_epochs), ("joint", config.joint_epochs)):
+            if n_epochs == 0:
+                continue
+            # a fresh optimizer per stage, as ProtoViT's separate warm and joint optimizers
+            optimizer = torch.optim.AdamW(param_groups(model, stage))
+            scheduler = None
+            if stage == "joint":
+                scheduler = torch.optim.lr_scheduler.StepLR(
+                    optimizer, step_size=config.joint_lr_step_epochs, gamma=config.joint_lr_gamma
+                )
+            for _ in range(n_epochs):
+                record = train_epoch(stage, optimizer)
+                if scheduler is not None:
+                    scheduler.step()
+                record["elapsed_s"] = time.time() - start
+                run.log(record)
+    else:
+        # Lightning's ReduceLROnPlateau, EarlyStopping and ModelCheckpoint on val_loss, as ProtoSSL's fine-tuning.
+        # val_loss is all-reduced, so every rank takes the same decisions and keeps the same model
+        optimizer = torch.optim.AdamW(param_groups(model, "joint"))
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=config.plateau_factor, patience=config.plateau_patience
+        )
+        best_loss, best_state, stale = math.inf, None, 0
+        while epoch < config.max_epochs and stale < config.early_stopping_patience:
+            record = train_epoch("joint", optimizer)
+            scheduler.step(record["val_loss"])
+            if record["val_loss"] < best_loss:
+                best_loss, stale = record["val_loss"], 0
+                best_state = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
+                selected = {"selected_epoch": record["epoch"], "selected_val_loss": best_loss}
+            else:
+                stale += 1
+            record |= {**selected, "epochs_without_improvement": stale, "elapsed_s": time.time() - start}
             run.log(record)
-            epoch += 1
+        if best_state is None:
+            raise FloatingPointError("no epoch had a finite validation loss")
+        model.load_state_dict(best_state)
+        run.log({"event": "selected", **selected, "epochs": epoch})
 
     _export(
         run,
@@ -333,6 +398,7 @@ def train(
             "pos_weight": None if pos_weight is None else pos_weight.tolist(),
             "epochs": epoch,
             "iterations": iteration,
+            **selected,
         },
     )
     if dist.is_available() and dist.is_initialized():

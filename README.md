@@ -34,9 +34,8 @@ the previous stage's output through `--pretrained-weights`, and writes its model
 The data is a data manifest and one of its label sets: `--data-manifest DIR --labels NAME`, plus `--dataset NAME
 ROOT` for each of its datasets. A pretrain manifest is upstream data, a downstream one downstream data. A labelled bank is one whose prototypes belong to the data's
 labels: a learn-prototypes-supervised, learn-prototype-assignments or project-prototypes-supervised export. A stage
-that starts from one checks that it was labelled on the same images, label set and subsets. Starting
-learn-prototypes-supervised from an assigned export gives ProtoSSL's -ft arms; training on downstream datasets
-(unknown labels, ProtoSSL's early-stopping schedule) is still to come. Every stage also writes `metrics.jsonl`, and
+that starts from one checks that it was labelled on the same images, label set and subsets. Downstream,
+learn-prototypes-supervised starts from an assigned export: ProtoSSL's -ft arms (see "Fine-tuned transfer"). Every stage also writes `metrics.jsonl`, and
 each export's `meta` records the stage's provenance: the path and sha256 of its weights and of the manifest's
 provenance.json, its label set, commit and job (see "Verifying runs"). Weights that aren't an export must be the
 released `dinov2_vitb14_pretrain.pth` (its sha256 is checked). `slurm/trainer.sh` runs one stage as a stage run (see "Stage runs").
@@ -81,10 +80,23 @@ no fine-tuning:
 linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; `google-four-findings-transfer.sh`,
 `vindr-transfer.sh` and `padchest-transfer.sh` on the full train splits of the image-labelled sets):
 
-    slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh <dataset>/<experiment> <seed> <protossl-vit-v1 export> \
+    slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <protossl-vit-v1 export> \
         --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
         [--train-subset N]
- Downstream datasets go in
+
+### Fine-tuned transfer
+
+ProtoSSL's -ft arms (`slurm/ila.sh --fine-tune`, in `<dataset>/<experiment>-ft/`) fine-tune the assigned export (step
+1 above, before its projection) on the downstream training images, then run steps 2-4 on it.
+learn-prototypes-supervised on downstream data trains backbone and bank with SupProto's losses and ProtoViT's joint
+stage (its lrs, the last layer fixed at its class connections), on ProtoSSL's fine-tuning schedule: the lrs x0.1 after
+3 epochs without a lower validation loss (the summed training loss on val), stopping after 10 such epochs (at most
+1000), and the epoch of the lowest validation loss is the stage's export (`selected_epoch` in its meta). The backbone
+trains with ProtoViT's stochastic depth 0.1 (`--drop-path-rate`); SupProto MCR trained without. Same crop and
+augmentation as SupProto MCR, batch 80 on the job's GPU. `experiments/fine-tune-transfer.sh` runs pila, rila and both
+-ft arms on the full train split of every downstream label set.
+
+Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,
 PadChest), each with a data manifest recipe (docs/data-manifests.md).
 

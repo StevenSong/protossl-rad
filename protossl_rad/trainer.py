@@ -1,7 +1,8 @@
 """ProtoSSL's pipeline on chest X-rays, one stage per invocation (as ProtoSSL's protossl.trainer --pipeline-stage):
 
-    learn-prototypes-supervised    SupProto (ProtoViT) training, warm + joint, from DINOv2 backbone weights or an
-                                   export with a labelled bank (ProtoSSL's -ft arms: an assigned export)
+    learn-prototypes-supervised    SupProto (ProtoViT) training. upstream: warm + joint, from DINOv2 backbone weights
+                                   or an export with a labelled bank. downstream (ProtoSSL's -ft arms): from an
+                                   assigned export, the joint stage until validation stops improving
     project-prototypes-supervised  class-restricted projection (ProtoViT's push) of an export's labelled bank
     learn-prototype-assignments    n prototypes per label from any export's bank (ilp_effect_size) -> assigned export
     compute-embeddings             a bank's image-level activations on train / val / test -> embeddings.pt
@@ -70,6 +71,9 @@ DINOV2_PREPROCESSING = {"image_size": IMAGE_SIZE, "mean": list(RAD_DINO_MEAN), "
 SUPPROTO_PROTOTYPES_PER_LABEL = 147
 # ProtoSSL's ECG experiments (configs/target-guided-14ppl.yaml)
 ASSIGNED_PROTOTYPES_PER_LABEL = 14
+# downstream learn-prototypes-supervised's backbone stochastic depth: ProtoViT's (its DeiT backbones). upstream keeps
+# TrainConfig's 0, as SupProto MCR trained
+FINE_TUNE_DROP_PATH_RATE = 0.1
 ASSIGNMENT_STRATEGIES = ("ilp_effect_size",)
 
 
@@ -235,10 +239,18 @@ def _config(args: argparse.Namespace, **kwargs) -> TrainConfig:
     )
 
 
-def learn_config(args: argparse.Namespace) -> TrainConfig:
-    # learn-prototypes-supervised's
+def learn_config(args: argparse.Namespace, upstream: bool) -> TrainConfig:
+    # learn-prototypes-supervised's: upstream ProtoViT's warm + joint epochs, downstream ProtoSSL's fine-tuning
+    drop_path_rate = args.drop_path_rate
+    if drop_path_rate is None:
+        drop_path_rate = TrainConfig.drop_path_rate if upstream else FINE_TUNE_DROP_PATH_RATE
     return _config(
         args,
+        schedule="protovit" if upstream else "plateau",
+        max_epochs=args.max_epochs,
+        plateau_patience=args.plateau_patience,
+        early_stopping_patience=args.early_stopping_patience,
+        drop_path_rate=drop_path_rate,
         warm_epochs=args.warm_epochs,
         joint_epochs=args.joint_epochs,
         joint_lr_step_epochs=args.joint_lr_step_epochs,
@@ -313,11 +325,9 @@ def _labelled_supproto(args: argparse.Namespace, export: tuple, data: Data) -> S
 
 def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: torch.device) -> None:
     """
-    from DINOv2 backbone weights (a new bank, --n-prototypes-per-label per label), or from an export with a bank
-    for the data's labels (its backbone and bank, e.g. an assigned export: ProtoSSL's -ft arms)
+    from DINOv2 backbone weights (a new bank, --n-prototypes-per-label per label, upstream only), or from an export
+    with a bank for the data's labels (its backbone and bank, e.g. an assigned export: ProtoSSL's -ft arms)
     """
-    if not data.upstream:
-        raise ValueError("learn-prototypes-supervised on a downstream dataset (supproto-direct / -ft): TODO")
     train_dataset = data.split("train", train_transform())
     torch.manual_seed(args.seed)  # the bank init, the same on every rank
     meta = _provenance(args, data)
@@ -334,6 +344,11 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
         vit_config, preprocessing = info["vit"], info["preprocessing"]
         meta["source_meta"] = info["meta"]
     else:
+        if not data.upstream:
+            raise ValueError(
+                "downstream, learn-prototypes-supervised fine-tunes an assigned export (ProtoSSL's -ft arms); "
+                "from DINOv2 weights (ProtoSSL's supproto-direct) isn't built"
+            )
         if meta["pretrained_weights_sha256"] != DINOV2_VITB14_SHA256:
             raise ValueError(
                 f"{args.pretrained_weights} is neither an export nor the released dinov2_vitb14_pretrain.pth"
@@ -349,7 +364,7 @@ def learn_prototypes_supervised(args: argparse.Namespace, data: Data, device: to
         )
         vit_config, preprocessing = DINOV2_VITB14, DINOV2_PREPROCESSING
     val_dataset = data.split("val", preprocessing_transform(preprocessing))
-    config = learn_config(args)
+    config = learn_config(args, data.upstream)
     train(
         model,
         train_dataset=train_dataset,
@@ -545,6 +560,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="hinge of the coherence loss (ProtoSSL MCR's), 0 = vanilla ProtoViT",
     )
     training.add_argument("--no-pos-weight", action="store_true", help="unweighted cross entropy (vanilla ProtoViT)")
+    training.add_argument(
+        "--drop-path-rate",
+        type=float,
+        help=f"the backbone's stochastic depth (default: downstream ProtoViT's {FINE_TUNE_DROP_PATH_RATE}, "
+        f"upstream {TrainConfig.drop_path_rate} as SupProto MCR)",
+    )
+    fine_tune = parser.add_argument_group(
+        "learn-prototypes-supervised downstream (ProtoSSL's -ft: plateau lr and early stopping on val_loss)"
+    )
+    fine_tune.add_argument("--max-epochs", type=int, default=defaults.max_epochs)
+    fine_tune.add_argument("--plateau-patience", type=int, default=defaults.plateau_patience)
+    fine_tune.add_argument("--early-stopping-patience", type=int, default=defaults.early_stopping_patience)
     return parser.parse_args(argv)
 
 
