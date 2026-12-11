@@ -6,7 +6,7 @@ import pandas as pd
 from ...defines import VIEW_T, canonical_view
 from .._utils import read_image_sizes
 from ._report_labels import CHEXBERT_LABELS
-from ._splits import age_bin, demographic_classes, nested_train_subsets, stratified_group_splits
+from ._splits import demographic_classes, demographic_train_subsets, stratified_group_splits
 
 # BRAX (Brazilian labeled chest x-ray dataset, PhysioNet): one row per image, with the study's 14 CheXpert labels
 # (CheXpert labeler on the reports: 1 / 0 / -1 uncertain / blank not mentioned), the DICOM ViewPosition, patient age
@@ -95,17 +95,5 @@ def derive_brax_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_
     per_split = positives.groupby(images["split"]).sum()
     if not (per_split > 0).all(axis=None) or len(per_split) != len(SPLIT_FRACTIONS):
         raise ValueError(f"a label has no positive in some split:\n{per_split}")
-    train = images["split"] == "train"
-    strata = age_bin(images.loc[train, "age"]).astype(str) + "_" + images.loc[train, "sex"]
-    by_id = positives[train].astype(int).set_axis(images.loc[train, "image_id"])
-    order = by_id.index.sort_values()
-    subsets = nested_train_subsets(by_id.loc[order], strata.set_axis(by_id.index).loc[order], TRAIN_SUBSET_SIZES)
-    # the smallest subset an image is in; the subsets must nest for "train_subset <= N" to select subset N
-    smallest = pd.Series(pd.NA, index=images["image_id"], dtype="Int64")
-    for size in sorted(subsets):
-        smallest[smallest.index.isin(subsets[size]) & smallest.isna().to_numpy()] = size
-    for size, ids in subsets.items():
-        if set(smallest.index[(smallest <= size).fillna(False).to_numpy()]) != set(ids):
-            raise ValueError(f"the training subsets don't nest at {size}")
-    images["train_subset"] = smallest.to_numpy()
+    images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images

@@ -83,6 +83,12 @@ def vindr_root(tmp_path):
     return str(root)
 
 
+@pytest.fixture(autouse=True)
+def toy_subset_sizes(monkeypatch):
+    # the toy train split has 160 images, up to 19 of them held out (one positive per label)
+    monkeypatch.setattr(_vindr_dataset, "TRAIN_SUBSET_SIZES", (96, 48))
+
+
 def test_vindr_is_downstream_only():
     assert "vindr-cxr" in DOWNSTREAM_DATASETS
 
@@ -109,6 +115,15 @@ def test_derive_vindr_images(vindr_root, monkeypatch):
     assert abs((images["split"] == "val").sum() / N_TRAIN - 0.2) < 0.05
     official = images["image_id"].str[:2].map({"tr": "train", "te": "test"})
     assert images["rel_path"].equals(official + "/" + images["image_id"] + ".dicom")
+    # nested subsets of the training images, every label of both label sets positive in each
+    used = list(OVERLAP) + NON_OVERLAP
+    labels = read_vindr_labels(f"{vindr_root}/{LABELS_DIR}").loc[images["image_id"], used].set_axis(images.index)
+    assert images.loc[images["split"] != "train", "train_subset"].isna().all()
+    previous = set(images.index[images["split"] == "train"])
+    for size in (96, 48):
+        subset = set(images.index[(images["train_subset"] <= size).fillna(False).astype(bool)])
+        assert len(subset) == size and subset <= previous and (labels.loc[list(subset)].sum() > 0).all()
+        previous = subset
 
 
 def test_vindr_build_open_verify(vindr_root, tmp_path, capsys, monkeypatch):

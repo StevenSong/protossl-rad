@@ -12,7 +12,7 @@ from protossl_rad.datasets.cxr._brax_dataset import (
     read_brax_images,
     read_brax_labels,
 )
-from protossl_rad.datasets.cxr._splits import age_bin, nested_train_subsets, stratify_groups
+from protossl_rad.datasets.cxr._splits import age_bin, nested_train_subsets, pool_rare_strata, stratify_groups
 
 N_PATIENTS = 300
 VIEWS = ["PA", "L", np.nan, "AP"]  # frontal, lateral, blank (other), frontal
@@ -128,3 +128,9 @@ def test_nested_train_subsets():
         previous = set(subset)
     with pytest.raises(ValueError, match="no training positives"):
         nested_train_subsets(labels.assign(e=0), strata, [64])
+    # a stratum of 1 row (or one that shrinks to 1) joins the largest; strata that never get that rare: unchanged
+    lone = strata.copy()
+    lone.iloc[[11, 12]] = ["w", "v"]
+    rare = nested_train_subsets(labels, lone, [1024, 256, 64])
+    assert all(len(rare[size]) == size for size in (1024, 256, 64))
+    assert pool_rare_strata(strata).equals(strata) and pool_rare_strata(lone).iloc[[11, 12]].tolist() == ["x", "x"]

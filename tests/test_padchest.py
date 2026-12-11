@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, ManifestCXRDataset, open_data_manifest
+from protossl_rad.datasets.cxr import _padchest_dataset
 from protossl_rad.datasets.cxr._padchest_dataset import (
     METADATA_FILE,
     NON_OVERLAP,
@@ -51,6 +52,12 @@ def padchest_root(tmp_path):
     return str(tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def toy_subset_sizes(monkeypatch):
+    # the toy train split has ~150 images, up to 32 of them held out (one positive per term)
+    monkeypatch.setattr(_padchest_dataset, "TRAIN_SUBSET_SIZES", (96, 64))
+
+
 def test_padchest_is_downstream_only():
     assert "padchest" in DOWNSTREAM_DATASETS
 
@@ -72,7 +79,15 @@ def test_derive_padchest_images(padchest_root):
     assert images.loc[images["patient_id"] == "patient_5", "age"].item() == 2015 - 1935
     patients = images["split"].value_counts(normalize=True)
     assert all(abs(patients[split] - f) < 0.05 for split, f in SPLIT_FRACTIONS.items())
-    assert images["train_subset"].isna().all()
+    # nested subsets of the training images, every term of both label sets positive in each
+    labels = read_padchest_labels(f"{padchest_root}/{METADATA_FILE}").loc[images["image_id"], TERMS]
+    labels = labels.set_axis(images.index)
+    assert images.loc[images["split"] != "train", "train_subset"].isna().all()
+    previous = set(images.index[images["split"] == "train"])
+    for size in (96, 64):
+        subset = set(images.index[(images["train_subset"] <= size).fillna(False).astype(bool)])
+        assert len(subset) == size and subset <= previous and (labels.loc[list(subset)].sum() > 0).all()
+        previous = subset
 
 
 def test_padchest_build_open_verify(padchest_root, tmp_path, capsys, monkeypatch):

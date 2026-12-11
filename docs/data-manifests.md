@@ -76,9 +76,9 @@ label sets of one manifest.
 |---|---|---|---|
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
-| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
-| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
-| `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
+| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
+| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
+| `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val; nested training subsets | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
 (`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`).
@@ -172,7 +172,10 @@ The test split is Google's test set as released, so results compare with publish
 patients are split 85 / 15 into train and val by ProtoSSL's PTB-XL stratifier (labels, 20-year age bins, sex). The
 patient id, age, sex and view come from ChestX-ray14's `Data_Entry_2017_v2020.csv`; Google's copies of them are
 checked against it. Each image is its own visit, so the study is the image. ChestX-ray14's own text-mined labels
-aren't used.
+aren't used. The training subsets are BRAX's method (one positive per label held out, the rest by age bin × sex),
+nested from 2048 down to 256. At each step a stratum with fewer than 2 rows left joins the largest one, which sklearn's
+stratified split needs, e.g. the 1 training image of age 0 and sex M (the same rule in PadChest, e.g. its 2 images
+of sex O; BRAX never has a stratum that small).
 
 Counts: 2,173 / 241 / 1,962 images (710 / 125 / 860 patients). The view mix differs between Google's sets: its
 validation set is 88% AP, its test set 57%. Test positives: fracture 72, pneumothorax 195, airspace opacity 1,135,
@@ -189,7 +192,8 @@ The DICOMs keep no patient id, study or view tag, so each image is its own patie
 frontal by the release's data filtering ("only valid PA-view CXRs of adults were retained"). Age and sex are missing
 for many images, so the split stratifies on the labels only. The test split is the official test set. The official
 training images are split 90 / 10 into train and val by ProtoSSL's stratifier, on the majority positives of both
-label sets' labels.
+label sets' labels. The training subsets hold out one positive per label of both label sets, as BRAX's, and draw the
+rest without strata (no age or sex), nested from 8192 down to 256.
 
 The label sets keep VinDr's own label names and split them by whether the pretraining labels cover them:
 
@@ -221,6 +225,7 @@ read from reports, not from images. Terms are stripped of surrounding whitespace
 
 As for BRAX, patients are split 50 / 10 / 40 by ProtoSSL's stratifier. The classes are the labels of both label
 sets, 20-year age bins (study year − birth year) and sex. Val and test keep all of a patient's kept images. The
+training subsets are BRAX's method over both label sets' labels, nested from 8192 down to 256. The
 16-bit PNGs span the full 16-bit range (display-windowed), so they are scaled linearly to 8 bits like ReXGradient's.
 
 Both label sets keep PadChest's own names and include only terms with ≥ 185 of these images:
@@ -255,7 +260,9 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
 so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, brax-v1,
-google-four-findings-v1, vindr-v1 and padchest-v1, each followed by a verify job, and skips those already built.
+google-four-findings-v2, vindr-v2 and padchest-v2, each followed by a verify job, and skips those already built. The
+v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels), which stay as they are but
+re-derive only at that commit.
 
 The pretrain recipe reads the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.

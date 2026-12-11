@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 from tqdm import tqdm
 
-from ._splits import stratified_group_splits
+from ._splits import stratified_group_splits, train_subset_column
 
 # VinDr-CXR (PhysioNet): 18,000 adult postero-anterior CXRs as DICOM, <root>/{train,test}/<image_id>.dicom, with image
 # labels by radiologists who read the images: in train each image by 3 of 17 radiologists independently (one row per
@@ -47,6 +47,10 @@ NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis", "Mediastin
 # stratifier on the labels of both label sets (majority positives)
 TRAIN_VAL_FRACTIONS = {"train": 0.9, "val": 0.1}
 SPLIT_SEED = 0
+# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, positives of both label sets held out) of the
+# training images: powers of 2 from 256 below the full split (13,496 images). no age or sex (see above), so the rest
+# is drawn without strata
+TRAIN_SUBSET_SIZES = (8192, 4096, 2048, 1024, 512, 256)
 
 
 def read_vindr_labels(path: str) -> pd.DataFrame:
@@ -83,8 +87,8 @@ def _dicom_size(path: str) -> tuple[int, int]:
 def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFrame:
     """
     the images of a VinDr-CXR data manifest: every labelled image with a short edge >= min_short_edge (DICOM
-    Rows / Columns), test = the official test set, the official training images split into train and val. every label
-    of OVERLAP and NON_OVERLAP has a positive in every split
+    Rows / Columns), test = the official test set, the official training images split into train and val, nested
+    training subsets (`TRAIN_SUBSET_SIZES`). every label of OVERLAP and NON_OVERLAP has a positive in every split
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     labels_dir = Path(dataset_path) / LABELS_DIR
@@ -110,5 +114,9 @@ def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFra
     per_split = positives.groupby(images["split"]).sum()
     if not (per_split > 0).all(axis=None) or len(per_split) != 3:
         raise ValueError(f"a label has no positive in some split:\n{per_split}")
-    images["train_subset"] = pd.NA
+    train = images["split"] == "train"
+    ids = images.loc[train, "image_id"]
+    unstratified = pd.Series("all", index=ids)
+    column = train_subset_column(positives[train].set_axis(ids), unstratified, TRAIN_SUBSET_SIZES)
+    images["train_subset"] = column.reindex(images["image_id"]).to_numpy()
     return images

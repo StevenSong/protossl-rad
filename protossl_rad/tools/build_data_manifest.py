@@ -18,13 +18,15 @@ recipes:
                         labels
   google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert labels (linked into the dataset
                         root at derived/nih-google-labels), test = Google's test set, Google's validation patients
-                        split into train and val; label set google-four-findings = Google's adjudicated labels
+                        split into train and val, nested training subsets; label set google-four-findings = Google's
+                        adjudicated labels
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
-                        training images split into train and val; label sets vindr-overlap and vindr-non-overlap =
-                        the radiologists' image labels (training images: majority of 3 readers)
+                        training images split into train and val, nested training subsets; label sets
+                        vindr-overlap and vindr-non-overlap = the radiologists' image labels (training images:
+                        majority of 3 readers)
   padchest              PadChest (role downstream): the physician-labelled frontal images >= 518 px, ProtoSSL's
-                        stratified patient split; label sets padchest-overlap and padchest-non-overlap = the release
-                        table's labels
+                        stratified patient split and nested training subsets; label sets padchest-overlap and
+                        padchest-non-overlap = the release table's labels
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -334,7 +336,12 @@ class GoogleFourFindingsRecipe(DownstreamRecipe):
                 "seed": m.SPLIT_SEED,
                 "age_bins": _splits.AGE_BINS,
             },
-            "train_subsets": None,
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label held out, "
+                "the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
             "labels": "Google's adjudicated labels (3 radiologists), YES -> 1, NO -> 0",
         }
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
@@ -372,7 +379,12 @@ class VindrRecipe(DownstreamRecipe):
                 "fractions": m.TRAIN_VAL_FRACTIONS,
                 "seed": m.SPLIT_SEED,
             },
-            "train_subsets": None,
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label of both "
+                "label sets held out, the rest drawn without strata (no age or sex)",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
             "labels": {
                 "train": f"positive when >= {m.MAJORITY} of the image's {m.READERS_PER_TRAIN_IMAGE} readers marked it",
                 "test": "the consensus label",
@@ -420,7 +432,13 @@ class PadchestRecipe(DownstreamRecipe):
                 "seed": m.SPLIT_SEED,
                 "age_bins": _splits.AGE_BINS,
             },
-            "train_subsets": None,
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label of both "
+                "label sets held out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into "
+                "the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
             "val_test": "all kept images of each patient",
             "labels": {
                 "raw": "1 when the term is in the image's label list (terms stripped of whitespace), else 0",

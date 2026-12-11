@@ -92,6 +92,16 @@ def stratify_groups(
     return np.array(names)[split]
 
 
+def pool_rare_strata(strata: pd.Series) -> pd.Series:
+    # a stratified split needs >= 2 rows per stratum: the rows of a stratum with fewer join the largest stratum (e.g.
+    # PadChest's 2 training images of sex "O", ChestX-ray14's 1 of age 0 and sex M). no stratum that rare: unchanged
+    counts = strata.value_counts()
+    rare = counts.index[counts < 2]
+    if rare.empty:
+        return strata
+    return strata.where(~strata.isin(rare), counts.index[0])
+
+
 def nested_train_subsets(
     labels: pd.DataFrame,
     strata: pd.Series,
@@ -102,7 +112,8 @@ def nested_train_subsets(
     """
     ProtoSSL's nested training subsets, its notebooks' code: one random positive row per label is held out (the same
     row can serve several labels) and added to every subset, so each subset has every label; the other rows are
-    subsampled stratified by `strata` (sklearn's train_test_split), each subset from the next larger one
+    subsampled stratified by `strata` (sklearn's train_test_split), each subset from the next larger one, a stratum
+    with < 2 rows left pooled into the largest (`pool_rare_strata`)
     :param labels: (N, C) the training rows' labels (1 = positive), indexed by row id, in a fixed order
     :param strata: (N,) stratum per row (ProtoSSL: age bin x sex), same index
     :param sizes: subset sizes in rows, held-out rows included
@@ -119,14 +130,47 @@ def nested_train_subsets(
         held_out.add(rng.choice(positives, 1).item())
     held = labels.index.isin(list(held_out))
     current = labels.index[~held]
-    if (strata.loc[current].value_counts() < 2).any():
-        raise ValueError(f"strata with < 2 rows: {strata.loc[current].value_counts().loc[lambda c: c < 2].to_dict()}")
     out = {}
     for size in sorted(sizes, reverse=True):
         if not len(held_out) < size < len(current) + len(held_out):
             raise ValueError(f"subset size {size} must be within ({len(held_out)}, {len(current) + len(held_out)})")
         _, current = train_test_split(
-            current, test_size=size - len(held_out), stratify=strata.loc[current], random_state=seed
+            current, test_size=size - len(held_out), stratify=pool_rare_strata(strata.loc[current]), random_state=seed
         )
         out[size] = labels.index[held | labels.index.isin(current)]
     return out
+
+
+def train_subset_column(positives: pd.DataFrame, strata: pd.Series, sizes: Sequence[int]) -> pd.Series:
+    """
+    a data manifest's train_subset column from `nested_train_subsets` over the training images, in image id order
+    :param positives: (N, C) the training images' labels (True / 1 = positive), indexed by image id
+    :param strata: (N,) stratum per training image, same index
+    :param sizes: subset sizes in images
+    :return: (N,) Int64, the smallest subset each training image is in (missing: in none), same index
+    """
+    order = positives.index.sort_values()
+    subsets = nested_train_subsets(positives.astype(int).loc[order], strata.loc[order], sizes)
+    smallest = pd.Series(pd.NA, index=positives.index, dtype="Int64")
+    for size in sorted(subsets):
+        smallest[smallest.index.isin(subsets[size]) & smallest.isna().to_numpy()] = size
+    # the subsets must nest for "train_subset <= N" to select subset N
+    for size, ids in subsets.items():
+        if set(smallest.index[(smallest <= size).fillna(False).to_numpy()]) != set(ids):
+            raise ValueError(f"the training subsets don't nest at {size}")
+    return smallest
+
+
+def demographic_train_subsets(images: pd.DataFrame, positives: pd.DataFrame, sizes: Sequence[int]) -> np.ndarray:
+    """
+    ProtoSSL's nested training subsets stratified by age bin x sex (`train_subset_column`)
+    :param images: one row per image: image_id, split, age, sex
+    :param positives: (N, C) the images' labels (True = positive), same index
+    :param sizes: subset sizes in images
+    :return: the train_subset column, one value per row of `images`, missing outside the subsets
+    """
+    train = images["split"] == "train"
+    ids = images.loc[train, "image_id"]
+    strata = age_bin(images.loc[train, "age"]).astype(str) + "_" + images.loc[train, "sex"]
+    column = train_subset_column(positives[train].set_axis(ids), strata.set_axis(ids), sizes)
+    return column.reindex(images["image_id"]).to_numpy()

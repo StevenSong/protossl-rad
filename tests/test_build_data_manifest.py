@@ -11,7 +11,7 @@ from test_report_labels import ToyDataset, export, toy_pretrain  # noqa: F401 (f
 
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import CHEXBERT_LABELS, ManifestCXRDataset, open_data_manifest
-from protossl_rad.datasets.cxr import _brax_dataset
+from protossl_rad.datasets.cxr import _brax_dataset, _splits
 from protossl_rad.tools import build_data_manifest as tool
 
 CM = CHEXBERT_LABELS.index("Cardiomegaly")
@@ -143,13 +143,13 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
 def test_brax_subsets_must_nest(brax_root, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
     monkeypatch.setattr(_brax_dataset, "TRAIN_SUBSET_SIZES", (64, 32))
-    real = _brax_dataset.nested_train_subsets
+    real = _splits.nested_train_subsets
 
     def unnested(labels, strata, sizes, **kwargs):
         out = real(labels, strata, sizes, **kwargs)
         return {**out, 32: labels.index[~labels.index.isin(out[64])][:32]}
 
-    monkeypatch.setattr(_brax_dataset, "nested_train_subsets", unnested)
+    monkeypatch.setattr(_splits, "nested_train_subsets", unnested)
     with pytest.raises(ValueError, match="don't nest"):
         tool.build(build_args(tmp_path / "m", "brax"), {"brax": brax_root})
 

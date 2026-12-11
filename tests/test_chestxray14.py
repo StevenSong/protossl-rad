@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, PRETRAIN_DATASETS, ManifestCXRDataset, open_data_manifest
+from protossl_rad.datasets.cxr import _chestxray14_dataset
 from protossl_rad.datasets.cxr._chestxray14_dataset import (
     FOUR_FINDINGS_DIR,
     FOUR_FINDINGS_FILES,
@@ -79,6 +80,12 @@ def test_read_google_four_findings(nih_root):
         read_google_four_findings(f"{nih_root}/{FOUR_FINDINGS_DIR}")
 
 
+@pytest.fixture(autouse=True)
+def toy_subset_sizes(monkeypatch):
+    # the toy train split has ~200 images
+    monkeypatch.setattr(_chestxray14_dataset, "TRAIN_SUBSET_SIZES", (64, 32))
+
+
 def test_derive_google_four_findings_images(nih_root):
     images = derive_google_four_findings_images(nih_root, views=("frontal",), min_short_edge=20)
     assert len(images) == 2 * N_PATIENTS and not images["image_id"].str.endswith("_002").any()
@@ -88,7 +95,15 @@ def test_derive_google_four_findings_images(nih_root):
     # Google's test set is the test split, its validation patients are split ~85 / 15
     assert (images["split"] == "test").equals(patient > N_VAL_PATIENTS)
     dev = images[patient <= N_VAL_PATIENTS].drop_duplicates("patient_id")["split"].value_counts(normalize=True)
-    assert abs(dev["train"] - 0.85) < 0.05 and images["train_subset"].isna().all()
+    assert abs(dev["train"] - 0.85) < 0.05
+    # nested subsets of the training images, every label positive in each
+    labels = read_google_four_findings(f"{nih_root}/{FOUR_FINDINGS_DIR}").loc[images["image_id"]].set_axis(images.index)
+    assert images.loc[images["split"] != "train", "train_subset"].isna().all()
+    previous = set(images.index[images["split"] == "train"])
+    for size in (64, 32):
+        subset = set(images.index[(images["train_subset"] <= size).fillna(False).astype(bool)])
+        assert len(subset) == size and subset <= previous and (labels.loc[list(subset)].sum() > 0).all()
+        previous = subset
 
 
 def test_google_four_findings_checks_its_release(nih_root):

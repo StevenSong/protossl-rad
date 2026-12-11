@@ -6,7 +6,7 @@ import pandas as pd
 
 from ...defines import VIEW_T, canonical_view
 from .._utils import read_image_sizes
-from ._splits import demographic_classes, stratified_group_splits
+from ._splits import demographic_classes, demographic_train_subsets, stratified_group_splits
 
 # PadChest (Bustos et al., Med Image Anal 2020): one row per image in METADATA_FILE, images at <root>/images/<ImageID>
 # (16-bit PNG, display-windowed over the full range). labels per image from its report's sentences (UMLS-based
@@ -62,6 +62,9 @@ NON_OVERLAP = [
 # the labels of both label sets, age bins and sex
 SPLIT_FRACTIONS = {"train": 0.5, "val": 0.1, "test": 0.4}
 SPLIT_SEED = 0
+# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, positives of both label sets held out, age bin
+# x sex) of the training images: powers of 2 from 256 below the full split (13,217 images)
+TRAIN_SUBSET_SIZES = (8192, 4096, 2048, 1024, 512, 256)
 
 
 def _image_ids(image_id: pd.Series) -> pd.Series:
@@ -110,8 +113,8 @@ def read_padchest_images(dataset_path: str) -> pd.DataFrame:
 def derive_padchest_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_edge: int) -> pd.DataFrame:
     """
     the images of a PadChest data manifest: the physician-labelled images of the views with a short edge >=
-    min_short_edge (PNG headers), split by patient (`SPLIT_FRACTIONS`). every label of OVERLAP and NON_OVERLAP has a
-    positive in every split
+    min_short_edge (PNG headers), split by patient (`SPLIT_FRACTIONS`), nested training subsets
+    (`TRAIN_SUBSET_SIZES`). every label of OVERLAP and NON_OVERLAP has a positive in every split
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     images = read_padchest_images(dataset_path)
@@ -129,5 +132,5 @@ def derive_padchest_images(dataset_path: str, *, views: Sequence[VIEW_T], min_sh
     per_split = positives.groupby(images["split"]).sum()
     if not (per_split > 0).all(axis=None) or len(per_split) != len(SPLIT_FRACTIONS):
         raise ValueError(f"a label has no positive in some split:\n{per_split}")
-    images["train_subset"] = pd.NA
+    images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images

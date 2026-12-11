@@ -93,8 +93,8 @@ stage (its lrs, the last layer fixed at its class connections), on ProtoSSL's fi
 3 epochs without a lower validation loss (the summed training loss on val), stopping after 10 such epochs (at most
 1000), and the epoch of the lowest validation loss is the stage's export (`selected_epoch` in its meta). The backbone
 trains with ProtoViT's stochastic depth 0.1 (`--drop-path-rate`); SupProto MCR trained without. Same crop and
-augmentation as SupProto MCR, batch 80 on the job's GPU. `experiments/fine-tune-transfer.sh` runs pila, rila and both
--ft arms on the full train split of every downstream label set.
+augmentation as SupProto MCR, batch 80 on the job's GPU. `experiments/mcr-transfer.sh` runs pila, rila and both
+-ft arms on every downstream label set, on the full train split and each training subset.
 
 Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,

@@ -5,7 +5,7 @@ import pandas as pd
 
 from ...defines import VIEW_T, canonical_view
 from .._utils import read_image_sizes
-from ._splits import demographic_classes, stratified_group_splits
+from ._splits import demographic_classes, demographic_train_subsets, stratified_group_splits
 
 # NIH ChestX-ray14 (CXR8): one row per image in METADATA_FILE (patient id, age in years, sex, view), images at
 # <root>/images/<patient>_<follow-up>.png (8-bit, 1024 x 1024). each image is its own visit, so study = image.
@@ -32,6 +32,9 @@ FOUR_FINDINGS_CODES = {"YES": 1.0, "NO": 0.0}
 # validation set is 88% AP, its test set 57%
 TRAIN_VAL_FRACTIONS = {"train": 0.85, "val": 0.15}
 SPLIT_SEED = 0
+# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, age bin x sex) of the training images: powers
+# of 2 from 256 below the full split (2,173 images)
+TRAIN_SUBSET_SIZES = (2048, 1024, 512, 256)
 
 
 def _image_ids(index: pd.Series) -> pd.Series:
@@ -92,7 +95,8 @@ def derive_google_four_findings_images(
     """
     the images of a Google four findings data manifest: Google's labelled images of the views with a short edge >=
     min_short_edge (PNG headers). test = Google's test set, Google's validation patients split into train and val
-    (`TRAIN_VAL_FRACTIONS`). every label has a positive in every split
+    (`TRAIN_VAL_FRACTIONS`), nested training subsets (`TRAIN_SUBSET_SIZES`). every label has a positive in every
+    split
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     nih = read_nih_images(dataset_path).set_index("image_id", drop=False)
@@ -131,5 +135,5 @@ def derive_google_four_findings_images(
     per_split = positives.groupby(images["split"]).sum()
     if not (per_split > 0).all(axis=None) or len(per_split) != 3:
         raise ValueError(f"a label has no positive in some split:\n{per_split}")
-    images["train_subset"] = pd.NA
+    images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images
