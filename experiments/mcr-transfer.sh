@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ProtoSSL MCR vs SupProto MCR on every downstream label set and training set size, seed 0: frozen transfer and
-# ProtoSSL's fine-tuned (-ft) transfer, one 1-GPU slurm/ila.sh --fine-tune job per arm, label set and training set.
+# ProtoSSL's fine-tuned (-ft) transfer, one 1-GPU slurm/ila.sh --fine-tune job per arm, label set and training set,
+# all on kg35-nvl03's rail-1 GPUs (2 jobs at a time).
 # protossl-mcr-pila from ProtoSSL MCR's export (dinov2-protossl's learn-prototypes stage, its latest run under
 # protossl-dino-shared/runs/), supproto-mcr-rila from SupProto MCR's projected bank (experiments/supproto-mcr.sh's
 # latest projection): learn-prototype-assignments (14 per label) -> project-prototypes-supervised ->
@@ -20,6 +21,8 @@ s() { slurm/submit.sh --parsable --kill-on-invalid-dep=yes "$@"; }
 SHARED=/shared/gpudata/songs1/protossl-rad-shared
 DINO_SHARED=/shared/gpudata/songs1/protossl-dino-shared
 SEED=0
+# kg35-nvl03's rail-1 pair (GPUs 2-3, socket 1), one GPU per job
+GPU="-w kg35-nvl03 --gres=gpu:h200_rail1:1"
 PROTOSSL_MCR=$DINO_SHARED/runs/seed$SEED/pretrain/protossl-mcr/learn-prototypes/latest/protossl_export.pth
 SUPPROTO_MCR=$SHARED/runs/seed$SEED/pretrain/supproto-mcr/project-prototypes-supervised/latest/protossl_export.pth
 ARMS="protossl-mcr-pila supproto-mcr-rila"
@@ -45,8 +48,8 @@ while read -r name labels manifest dataset root subsets; do
   for n in full ${subsets//,/ }; do
     runs=$name subset=""
     [ $n = full ] || { runs=$name-$n; subset="--train-subset $n"; }
-    a=$(s --gres=gpu:1 -- slurm/ila.sh --fine-tune $runs/protossl-mcr-pila $SEED $PROTOSSL_MCR $data $subset)
-    b=$(s --gres=gpu:1 -- slurm/ila.sh --fine-tune $runs/supproto-mcr-rila $SEED $SUPPROTO_MCR $data $subset)
+    a=$(s $GPU -- slurm/ila.sh --fine-tune $runs/protossl-mcr-pila $SEED $PROTOSSL_MCR $data $subset)
+    b=$(s $GPU -- slurm/ila.sh --fine-tune $runs/supproto-mcr-rila $SEED $SUPPROTO_MCR $data $subset)
     ids+=" $runs $a $b"
     dep+=":$a:$b"
     for exp in $ARMS; do
