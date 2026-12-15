@@ -233,3 +233,33 @@ def test_pretrain_nih_build_open_verify(toy_pretrain, nih_root, tmp_path, capsys
 
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {3 * N_PATIENTS + 4} images reproduced" in capsys.readouterr().out
+
+
+def test_cache_tools_on_a_manifest(toy_pretrain, nih_root, tmp_path, capsys, monkeypatch):  # noqa: F811
+    # chestx-ray14 has no source dataset class: its images are cached and checked from the manifest's rows
+    from protossl_rad.datasets import _image_cache
+    from protossl_rad.tools import cache_cxr_images, check_cxr_cache
+
+    monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
+    monkeypatch.setattr(_image_cache, "CACHE_DIR", str(tmp_path / "cache"))
+    toy_paths, export_dir = toy_pretrain
+    out = tmp_path / "data-manifests" / "toy-nih-v1"
+    tool.build(args(out, "pretrain-nih", [["toy", export_dir]]), {**toy_paths, "chestx-ray14": nih_root})
+    common = ["--data-manifest", str(out), "--dataset", "chestx-ray14", nih_root]
+    check = [*common, "--sample", "5", "--num-workers", "1"]
+    with pytest.raises(SystemExit):
+        check_cxr_cache.main(check)
+    assert "missing: 600" in capsys.readouterr().out
+    cache_cxr_images.main(common)
+    assert f"chestx-ray14 train: {3 * N_PATIENTS} images cached" in capsys.readouterr().out  # no val / test
+    check_cxr_cache.main(check)
+    assert "all OK" in capsys.readouterr().out
+    # a run on the manifest finds the cache without building it
+    m = open_data_manifest(str(out))
+    ds = ManifestCXRDataset(manifest=m, name="chestx-ray14", dataset_path=nih_root, split="train")
+    assert ds[0]["image"].size == (24, 20)
+    (Path(_image_cache.get_cache_root("chestx-ray14")) / "images" / "00000001_000.png").unlink()
+    with pytest.raises(SystemExit):
+        check_cxr_cache.main(check)
+    with pytest.raises(SystemExit):  # brax isn't in the manifest
+        cache_cxr_images.main(["--data-manifest", str(out), "--dataset", "brax", nih_root])

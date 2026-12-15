@@ -325,6 +325,11 @@ image set, label set, label subset and training subset. Exports from before data
 Patient and image ids (`source_ids`, `sample_ids`) are numbered over the dataset's rows in the manifest, all splits
 included. So they don't depend on the split or the subset.
 
+The image cache is node-local, under the dataset's name. `cache_cxr_images --data-manifest DIR --dataset NAME ROOT`
+caches a manifest's images of a dataset, and `check_cxr_cache --data-manifest DIR --dataset NAME ROOT ...` checks them.
+This mode covers datasets without a source dataset class, such as ChestX-ray14. Pretraining doesn't build the cache,
+so `experiments/image-cache.sh` builds `mcrn-v1`'s on every node.
+
 ## Caveats
 
 - These are report labels, so they carry the usual CheXbert / CheXpert labeller errors. They also reflect reporting
