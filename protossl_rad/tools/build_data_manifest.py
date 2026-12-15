@@ -13,6 +13,10 @@ recipes:
   pretrain              pretraining datasets (role pretrain): the frontal images >= 518 px of the official splits, of
                         studies with a LaB-RAG report label (findings or impression); label set chexbert14 = the copied
                         LaB-RAG exports
+  pretrain-nih          the pretrain recipe's datasets plus every frontal image >= 518 px of NIH ChestX-ray14, all
+                        in train (its official test list included, as RAD-DINO); label set intersection10 = the
+                        CheXbert labels ChestX-ray14's own labels cover: the copied LaB-RAG exports, ChestX-ray14's
+                        Finding Labels mapped onto them
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
                         nested training subsets over exactly these; label set chexpert14 = the release spreadsheet's
                         labels
@@ -132,25 +136,42 @@ class Derived:
     rules: dict  # how the images were selected, recorded verbatim so a reader needn't find the code
 
 
+# the pretraining dataset without reports (recipe pretrain-nih)
+NIH = "chestx-ray14"
+# how the pretrain recipes combine a study's report labels
+REPORT_LABEL_RULES = {
+    "labeler": REPORT_LABELER,
+    "sections": list(REPORT_SECTIONS),
+    "combine": "per label, the first of positive (1), uncertain (-1), negative (0) found, else blank",
+    "no_finding": f"cleared where any of {NO_FINDING_CLEARED_BY} is positive",
+}
+
+
+def report_paths(dataset_paths: dict[str, str]) -> dict[str, str]:
+    # the datasets of a pretraining recipe that have a LaB-RAG report label export
+    return {name: path for name, path in dataset_paths.items() if name != NIH}
+
+
 class PretrainRecipe:
     role = "pretrain"
+    name = "pretrain"
 
     def metadata_files(self, name: str) -> tuple[str, ...]:
         return DATASETS[name].metadata_files
 
     def check(self, dataset_paths: dict[str, str]):
-        allowed = _data_manifest.role_datasets(self.role)
+        allowed = [name for name in _data_manifest.role_datasets(self.role) if name != NIH]
         if not set(dataset_paths) <= set(allowed):
-            raise SystemExit(f"recipe pretrain takes pretraining datasets ({allowed}), got {sorted(dataset_paths)}")
+            raise SystemExit(f"recipe {self.name} takes pretraining datasets ({allowed}), got {sorted(dataset_paths)}")
 
     def copy_inputs(self, args: argparse.Namespace, dataset_paths: dict[str, str], root: Path) -> dict:
-        # the LaB-RAG report label export of every dataset -> sources/<export name>/, each file checked against its
-        # manifest
+        # the LaB-RAG report label export of every dataset with reports -> sources/<export name>/, each file checked
+        # against its manifest
         report_labels = dict(args.report_labels or [])
-        if set(report_labels) != set(dataset_paths):
-            raise SystemExit(f"--report-labels must name every --dataset, got {sorted(report_labels)}")
+        if set(report_labels) != set(report_paths(dataset_paths)):
+            raise SystemExit(f"--report-labels must name every --dataset with reports, got {sorted(report_labels)}")
         inputs = {}
-        for name in dataset_paths:
+        for name in report_paths(dataset_paths):
             export = DATASETS[name].report_labels_dataset
             sections = {}
             for section in REPORT_SECTIONS:
@@ -172,9 +193,10 @@ class PretrainRecipe:
             inputs[name] = {"report_labels": {"copied_to": f"{SOURCES_DIR}/{export}", "sections": sections}}
         return {"datasets": inputs, "report_labels_upstream": REPORT_LABELS_UPSTREAM}
 
-    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+    def report_labelled(self, dataset_paths: dict[str, str], root: Path) -> tuple[list[pd.DataFrame], dict]:
+        # the images of the report-labelled studies of every dataset with reports, and each one's label set source
         frames, label_sources = [], {}
-        for name, path in dataset_paths.items():
+        for name, path in report_paths(dataset_paths).items():
             export = DATASETS[name].report_labels_dataset
             rel = f"{SOURCES_DIR}/{export}"
             labelled = build_report_labels(str(root / rel), dataset=export).index
@@ -202,6 +224,10 @@ class PretrainRecipe:
                 "reader_args": {"dataset": export},
                 "files": manifest_files(root, rel),
             }
+        return frames, label_sources
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        frames, label_sources = self.report_labelled(dataset_paths, root)
         label_sets = {
             REPORT_LABELER: {
                 "label_names": list(CHEXBERT_LABELS),
@@ -217,11 +243,63 @@ class PretrainRecipe:
             "min_short_edge": PRETRAIN_MIN_SHORT_EDGE,
             "metadata_version": METADATA_VERSION,
             "studies": "studies with a labelled findings or impression section (not the export's findings+impression)",
-            "report_labels": {
-                "labeler": REPORT_LABELER,
-                "sections": list(REPORT_SECTIONS),
-                "combine": "per label, the first of positive (1), uncertain (-1), negative (0) found, else blank",
-                "no_finding": f"cleared where any of {NO_FINDING_CLEARED_BY} is positive",
+            "report_labels": REPORT_LABEL_RULES,
+        }
+        return Derived(table=pd.concat(frames)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
+class PretrainNihRecipe(PretrainRecipe):
+    # the pretrain recipe's datasets plus every image of ChestX-ray14, which has no reports: one label set, the
+    # CheXbert labels ChestX-ray14's own labels cover
+    name = "pretrain-nih"
+    label_set = "intersection10"
+
+    def metadata_files(self, name: str) -> tuple[str, ...]:
+        return (_chestxray14_dataset.METADATA_FILE,) if name == NIH else super().metadata_files(name)
+
+    def check(self, dataset_paths: dict[str, str]):
+        if NIH not in dataset_paths:
+            raise SystemExit(f"recipe {self.name} takes --dataset {NIH}, got {sorted(dataset_paths)}")
+        super().check(report_paths(dataset_paths))
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _chestxray14_dataset
+        frames, label_sources = self.report_labelled(dataset_paths, root)
+        path = dataset_paths[NIH]
+        nih = m.derive_nih_pretrain_images(path, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE)
+        frames.append(nih.assign(dataset=NIH))
+        label_sources[NIH] = {
+            "root": "dataset",
+            "path": m.METADATA_FILE,
+            "reader": "nih-chexbert-labels",
+            "reader_args": {},
+            "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
+        }
+        label_sets = {
+            self.label_set: {
+                "label_names": list(m.CHEXBERT_FROM_NIH),
+                # ChestX-ray14's study is its image
+                "key": "study_id",
+                "coding": "chexbert",
+                "encoding": UNCERTAIN_NEGATIVE,
+                "datasets": label_sources,
+            }
+        }
+        rules = {
+            "splits": "the official release splits (CheXpert+ valid is test; CheXpert+ has no val); all of "
+            "ChestX-ray14 is train, its official test list included, as RAD-DINO pretrained on it",
+            "views": list(PRETRAIN_VIEWS),
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (ChestX-ray14: PNG headers)",
+            "metadata_version": METADATA_VERSION,
+            "studies": "studies with a labelled findings or impression section (not the export's findings+impression); "
+            "ChestX-ray14: every image, each its own study",
+            "report_labels": REPORT_LABEL_RULES,
+            "labels": {
+                "selection": "the CheXbert labels ChestX-ray14's own labels cover: exact names, or the CheXpert "
+                "labeller's mention phrases (the mapping of the VinDr / PadChest overlap label sets); not No Finding",
+                "chestx-ray14": "its text-mined report labels (Finding Labels); a CheXbert label is positive (1) when "
+                "any of its ChestX-ray14 labels is listed, else negative (0)",
+                "mapping": {label: list(nih) for label, nih in m.CHEXBERT_FROM_NIH.items()},
             },
         }
         return Derived(table=pd.concat(frames)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
@@ -455,6 +533,7 @@ class PadchestRecipe(DownstreamRecipe):
 
 RECIPES = {
     "pretrain": PretrainRecipe(),
+    "pretrain-nih": PretrainNihRecipe(),
     "brax": BraxRecipe(),
     "google-four-findings": GoogleFourFindingsRecipe(),
     "vindr": VindrRecipe(),
@@ -619,8 +698,8 @@ if __name__ == "__main__":
                 nargs=2,
                 action="append",
                 metavar=("NAME", "PATH"),
-                help="recipe pretrain: dataset name and full path to its directory of the report label export, for "
-                "every --dataset",
+                help="recipes pretrain and pretrain-nih: dataset name and full path to its directory of the report "
+                "label export, for every --dataset with reports",
             )
             p.add_argument("--out", required=True, help="data manifest directory to create, must not exist")
             p.add_argument("--allow-dirty", action="store_true", help="build from an unclean checkout (testing)")

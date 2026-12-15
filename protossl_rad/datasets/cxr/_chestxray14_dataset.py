@@ -9,12 +9,14 @@ from ._splits import demographic_classes, demographic_train_subsets, stratified_
 
 # NIH ChestX-ray14 (CXR8): one row per image in METADATA_FILE (patient id, age in years, sex, view), images at
 # <root>/images/<patient>_<follow-up>.png (8-bit, 1024 x 1024). each image is its own visit, so study = image.
-# its own 14 labels are text-mined from the reports and aren't used: the labels are Google's expert labels
+# two roles, each its own data manifest recipe: a pretraining source (every image, `derive_nih_pretrain_images`, its
+# own text-mined labels pared to the CheXbert labels they cover, `read_nih_chexbert_labels`), and downstream (models
+# pretrained without it), where its own 14 labels aren't used: the labels are Google's expert labels
 # (Majkowska et al., Radiology 2019), a separate release of the adjudicated labels of 4 findings on a validation and
 # a test set of ChestX-ray14 images, linked into the dataset root at GOOGLE_LABELS (not copied: the manifest records
 # the files' sha256) (three radiologists, adjudicated until consensus). Google
 # released no training labels: its test set is (part of) ChestX-ray14's official test list, its validation set is
-# from the official train_val list, no patient in both. read by the data manifest recipe only
+# from the official train_val list, no patient in both. read by the data manifest recipes only
 # (protossl_rad.tools.build_data_manifest), runs read the manifest
 METADATA_FILE = "Data_Entry_2017_v2020.csv"
 GOOGLE_LABELS = "derived/nih-google-labels"
@@ -35,6 +37,39 @@ SPLIT_SEED = 0
 # ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, age bin x sex) of the training images: powers
 # of 2 from 256 below the full split (2,173 images)
 TRAIN_SUBSET_SIZES = (2048, 1024, 512, 256)
+# NIH's own labels: METADATA_FILE's Finding Labels, "|"-joined, text-mined from the reports
+NIH_LABELS = (
+    "Atelectasis",
+    "Cardiomegaly",
+    "Consolidation",
+    "Edema",
+    "Effusion",
+    "Emphysema",
+    "Fibrosis",
+    "Hernia",
+    "Infiltration",
+    "Mass",
+    "No Finding",
+    "Nodule",
+    "Pleural_Thickening",
+    "Pneumonia",
+    "Pneumothorax",
+)
+# the CheXbert labels NIH's labels cover (exact names, or the CheXpert labeller's mention phrases, the mapping of the
+# VinDr / PadChest overlap label sets), in CHEXBERT_LABELS' order -> the NIH labels that make one positive. No Finding
+# is left out: CheXbert's is cleared by any finding but Support Devices, NIH's by any of its 14
+CHEXBERT_FROM_NIH = {
+    "Cardiomegaly": ("Cardiomegaly",),
+    "Lung Opacity": ("Infiltration",),
+    "Lung Lesion": ("Mass", "Nodule"),
+    "Edema": ("Edema",),
+    "Consolidation": ("Consolidation",),
+    "Pneumonia": ("Pneumonia",),
+    "Atelectasis": ("Atelectasis",),
+    "Pneumothorax": ("Pneumothorax",),
+    "Pleural Effusion": ("Effusion",),
+    "Pleural Other": ("Pleural_Thickening", "Fibrosis"),
+}
 
 
 def _image_ids(index: pd.Series) -> pd.Series:
@@ -87,6 +122,38 @@ def read_nih_images(dataset_path: str) -> pd.DataFrame:
     df["view"] = df["view_raw"].map(canonical_view)
     assert df["image_id"].is_unique
     return df
+
+
+def read_nih_chexbert_labels(path: str) -> pd.DataFrame:
+    """
+    NIH's own labels as the CheXbert labels they cover (`CHEXBERT_FROM_NIH`), a data manifest label set reader
+    (`_manifest_labels`)
+    :param path: full path to the dataset's METADATA_FILE
+    :returns: one row per image (image_id index, = its study_id), CHEXBERT_FROM_NIH's columns: 1 when any of the
+        label's NIH labels is listed, else 0
+    """
+    raw = pd.read_csv(path, dtype={"Image Index": str}, usecols=["Image Index", "Finding Labels"])
+    listed = raw["Finding Labels"].str.split("|").explode()
+    unexpected = set(listed) - set(NIH_LABELS)
+    if unexpected:
+        raise ValueError(f"{path} has Finding Labels {sorted(unexpected)}, expected {list(NIH_LABELS)}")
+    labels = pd.DataFrame({c: listed.isin(nih).groupby(level=0).any() for c, nih in CHEXBERT_FROM_NIH.items()})
+    return labels.astype(float).set_axis(_image_ids(raw["Image Index"])).rename_axis("image_id")
+
+
+def derive_nih_pretrain_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_edge: int) -> pd.DataFrame:
+    """
+    the images of a pretraining data manifest: every image of the views with a short edge >= min_short_edge (PNG
+    headers), all in train, the official test list included (as RAD-DINO pretrained on it), no training subsets
+    :returns: one row per image, the data manifest's DATA_COLUMNS
+    """
+    images = read_nih_images(dataset_path)
+    images = images[images["view"].isin(views)].reset_index(drop=True)
+    images["width"], images["height"] = read_image_sizes(
+        [str(Path(dataset_path) / p) for p in images["rel_path"]], desc="Reading chestx-ray14 image sizes"
+    )
+    images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
+    return images.assign(split="train", train_subset=pd.NA)
 
 
 def derive_google_four_findings_images(

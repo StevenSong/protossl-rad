@@ -3,8 +3,10 @@
 # (recipe pretrain: CheXpert+, MIMIC-CXR and ReXGradient with LaB-RAG's CheXbert report labels), brax-v1 (recipe
 # brax), google-four-findings-v2 (ChestX-ray14 with Google's expert labels, linked in at derived/nih-google-labels),
 # vindr-v2 (VinDr-CXR) and padchest-v2 (PadChest's physician-labelled images); the v2s are the v1s' images, splits
-# and labels plus ProtoSSL's nested training subsets (the v1s stay as built, from 99051ad). mcr-v2 builds and
-# verifies on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never
+# and labels plus ProtoSSL's nested training subsets (the v1s stay as built, from 99051ad). mcrn-v1 (recipe
+# pretrain-nih) is mcr-v2's images plus every NIH ChestX-ray14 image (all train, as in RAD-DINO), for the MCRN arms;
+# its one label set intersection10 is the CheXbert labels NIH's own labels cover. mcr-v2 and mcrn-v1 build and
+# verify on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never
 # overwritten: one that exists is skipped, so this only submits the ones not built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,6 +31,7 @@ manifest() { # name, recipe, build-only options, data options (both jobs), sbatc
   ids+=" $name $b $v"
 }
 manifest mcr-v2 pretrain "$REPORT_LABELS" "$PRETRAIN" -w kg35-nvl03
+manifest mcrn-v1 pretrain-nih "$REPORT_LABELS" "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14" -w kg35-nvl03
 manifest brax-v1 brax "" "--dataset brax $CXR/brax"
 manifest google-four-findings-v2 google-four-findings "" "--dataset chestx-ray14 $CXR/chestx-ray14"
 manifest vindr-v2 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"

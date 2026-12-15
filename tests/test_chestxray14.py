@@ -5,17 +5,28 @@ import numpy as np
 import pandas as pd
 import pytest
 from PIL import Image
+from test_report_labels import export, toy_pretrain  # noqa: F401 (fixtures)
 
-from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, PRETRAIN_DATASETS, ManifestCXRDataset, open_data_manifest
+from protossl_rad.datasets import file_sha256
+from protossl_rad.datasets.cxr import (
+    CHEXBERT_LABELS,
+    DOWNSTREAM_DATASETS,
+    PRETRAIN_DATASETS,
+    ManifestCXRDataset,
+    open_data_manifest,
+)
 from protossl_rad.datasets.cxr import _chestxray14_dataset
 from protossl_rad.datasets.cxr._chestxray14_dataset import (
+    CHEXBERT_FROM_NIH,
     FOUR_FINDINGS_DIR,
     FOUR_FINDINGS_FILES,
     FOUR_FINDINGS_LABELS,
     GOOGLE_LABELS,
     METADATA_FILE,
+    NIH_LABELS,
     derive_google_four_findings_images,
     read_google_four_findings,
+    read_nih_chexbert_labels,
 )
 from protossl_rad.tools import build_data_manifest as tool
 
@@ -64,8 +75,50 @@ def nih_root(tmp_path):
     return str(nih)
 
 
-def test_chestxray14_is_downstream_only():
-    assert "chestx-ray14" in DOWNSTREAM_DATASETS and "chestx-ray14" not in PRETRAIN_DATASETS
+def test_chestxray14_roles():
+    # downstream for models pretrained without it, a pretraining source of recipe pretrain-nih
+    assert "chestx-ray14" in DOWNSTREAM_DATASETS and "chestx-ray14" in PRETRAIN_DATASETS
+
+
+def set_findings(nih_root, findings: dict[str, str]):
+    # image file name -> its Finding Labels in the toy Data_Entry table (the rest stay No Finding)
+    path = f"{nih_root}/{METADATA_FILE}"
+    raw = pd.read_csv(path)
+    for name, labels in findings.items():
+        assert (raw["Image Index"] == name).sum() == 1
+        raw.loc[raw["Image Index"] == name, "Finding Labels"] = labels
+    raw.to_csv(path, index=False)
+
+
+FINDINGS = {
+    "00000001_000.png": "Mass|Effusion",
+    "00000001_001.png": "Nodule|Mass",
+    "00000002_000.png": "Fibrosis|Hernia",
+    "00000003_002.png": "Infiltration",
+}
+
+
+def test_chexbert_from_nih():
+    # CheXbert names in CheXbert's order, each from NIH labels, No Finding left out
+    assert list(CHEXBERT_FROM_NIH) == [c for c in CHEXBERT_LABELS if c in CHEXBERT_FROM_NIH]
+    assert len(CHEXBERT_FROM_NIH) == 10 and "No Finding" not in CHEXBERT_FROM_NIH
+    assert {n for nih in CHEXBERT_FROM_NIH.values() for n in nih} <= set(NIH_LABELS)
+
+
+def test_read_nih_chexbert_labels(nih_root):
+    set_findings(nih_root, FINDINGS)
+    labels = read_nih_chexbert_labels(f"{nih_root}/{METADATA_FILE}")
+    assert list(labels.columns) == list(CHEXBERT_FROM_NIH) and len(labels) == 3 * N_PATIENTS
+    assert labels.index[0] == "00000001_000" and set(np.unique(labels.to_numpy())) == {0.0, 1.0}
+    positive = labels.apply(lambda r: list(r.index[r == 1]), axis=1)
+    assert positive["00000001_000"] == ["Lung Lesion", "Pleural Effusion"]
+    assert positive["00000001_001"] == ["Lung Lesion"]
+    assert positive["00000002_000"] == ["Pleural Other"]  # Hernia has no CheXbert label
+    assert positive["00000003_002"] == ["Lung Opacity"]
+    assert int(labels.to_numpy().sum()) == 5
+    set_findings(nih_root, {"00000004_000.png": "Effusion|Nodules"})
+    with pytest.raises(ValueError, match="Finding Labels"):
+        read_nih_chexbert_labels(f"{nih_root}/{METADATA_FILE}")
 
 
 def test_read_google_four_findings(nih_root):
@@ -115,8 +168,8 @@ def test_google_four_findings_checks_its_release(nih_root):
         derive_google_four_findings_images(nih_root, views=("frontal",), min_short_edge=20)
 
 
-def args(out, recipe="google-four-findings"):
-    return argparse.Namespace(out=str(out), recipe=recipe, report_labels=None, allow_dirty=True)
+def args(out, recipe="google-four-findings", report_labels=None):
+    return argparse.Namespace(out=str(out), recipe=recipe, report_labels=report_labels, allow_dirty=True)
 
 
 def test_google_four_findings_build_open_verify(nih_root, tmp_path, capsys, monkeypatch):
@@ -135,3 +188,48 @@ def test_google_four_findings_build_open_verify(nih_root, tmp_path, capsys, monk
         assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {2 * N_PATIENTS} images reproduced" in capsys.readouterr().out
+
+
+def test_pretrain_nih_build_open_verify(toy_pretrain, nih_root, tmp_path, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
+    set_findings(nih_root, FINDINGS)
+    toy_paths, export_dir = toy_pretrain
+    paths = {**toy_paths, "chestx-ray14": nih_root}
+    report_labels = [["toy", export_dir]]
+    with pytest.raises(SystemExit, match="takes pretraining datasets"):
+        tool.build(args(tmp_path / "pretrain", "pretrain", report_labels), paths)
+    with pytest.raises(SystemExit, match="takes --dataset chestx-ray14"):
+        tool.build(args(tmp_path / "no-nih", "pretrain-nih", report_labels), toy_paths)
+    with pytest.raises(SystemExit, match="--report-labels must name every --dataset with reports"):
+        tool.build(args(tmp_path / "nih-labels", "pretrain-nih", [*report_labels, ["chestx-ray14", nih_root]]), paths)
+    out = tmp_path / "data-manifests" / "toy-nih-v1"
+    tool.build(args(out, "pretrain-nih", report_labels), paths)
+    assert (out / "sources" / "toy").is_dir() and not (out / "sources" / "chestx-ray14").exists()
+
+    m = open_data_manifest(str(out))
+    assert m.role == "pretrain" and m.provenance["recipe"] == "pretrain-nih" and m.datasets == ["chestx-ray14", "toy"]
+    # every NIH image in train, each its own study; the toy dataset's images as the pretrain recipe selects them
+    nih = m.table[m.table["dataset"] == "chestx-ray14"]
+    assert len(nih) == 3 * N_PATIENTS and (nih["split"] == "train").all() and nih["train_subset"].isna().all()
+    assert nih["study_id"].equals(nih["image_id"]) and (nih[["width", "height"]] == [24, 20]).all(axis=None)
+    assert list(m.table.loc[m.table["dataset"] == "toy", "image_id"]) == ["i0", "i1", "i3", "i4"]
+    release = m.provenance["datasets"]["chestx-ray14"]["release_files"]
+    assert release == {METADATA_FILE: file_sha256(f"{nih_root}/{METADATA_FILE}")}
+    assert list(m.label_sets) == ["intersection10"]
+    entry = m.label_set("intersection10")
+    assert entry["label_names"] == list(CHEXBERT_FROM_NIH) and entry["encoding"] == "chexbert-uncertain-negative"
+    assert entry["datasets"]["chestx-ray14"]["root"] == "dataset" and entry["datasets"]["toy"]["root"] == "manifest"
+
+    # both datasets' targets under the same names: the toy export's CheXbert labels, NIH's mapped labels
+    common = dict(manifest=m, split="train", label_set="intersection10", use_cache=False)
+    toy = ManifestCXRDataset(**common, name="toy", dataset_path=toy_paths["toy"])
+    ds = ManifestCXRDataset(**common, name="chestx-ray14", dataset_path=nih_root)
+    cm, lesion = list(CHEXBERT_FROM_NIH).index("Cardiomegaly"), list(CHEXBERT_FROM_NIH).index("Lung Lesion")
+    assert toy.labels.shape == (4, 10) and toy.labels[:2, cm].tolist() == [1, 1] and int(toy.labels.sum()) == 2
+    assert ds.labels.shape == (3 * N_PATIENTS, 10) and int(ds.labels.sum()) == 5
+    assert int(ds.labels[:, lesion].sum()) == 2
+    counts = m.provenance["counts"]["labels"]["intersection10"]["chestx-ray14"]["train"]
+    assert counts["Lung Lesion"] == {"positive": 2, "uncertain": 0, "unknown": 0}
+
+    tool.verify(argparse.Namespace(manifest=str(out)), paths)
+    assert f"OK, {3 * N_PATIENTS + 4} images reproduced" in capsys.readouterr().out

@@ -31,7 +31,7 @@ import pandas as pd
 from ...defines import UNKNOWN_LABEL
 from .._utils import file_sha256
 from ._brax_dataset import read_brax_labels
-from ._chestxray14_dataset import read_google_four_findings
+from ._chestxray14_dataset import read_google_four_findings, read_nih_chexbert_labels
 from ._padchest_dataset import read_padchest_labels
 from ._vindr_dataset import read_vindr_labels
 from ._report_labels import build_report_labels
@@ -49,6 +49,7 @@ READERS = {
     "labrag-report-labels": read_labrag_report_labels,
     "brax-spreadsheet": read_brax_labels,
     "google-four-findings": read_google_four_findings,
+    "nih-chexbert-labels": read_nih_chexbert_labels,
     "vindr-majority": read_vindr_labels,
     "padchest-labels": read_padchest_labels,
 }
