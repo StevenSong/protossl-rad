@@ -389,14 +389,14 @@ def test_fine_tune_stages_end_to_end(tmp_path, toy_env, monkeypatch):
     )
     assert trainer.learn_config(args, upstream=True).schedule == "protovit"
     config = trainer.learn_config(args, upstream=True)
-    assert config.drop_path_rate == 0.1 and config.drop_last and config.export_epochs == ()
-    extra = ["--no-drop-last", "--export-epochs", "2", "4", "--drop-path-rate", "0"]
+    assert config.drop_path_rate == 0.1 and not config.drop_last and config.export_epochs == ()
+    extra = ["--drop-last", "--export-epochs", "2", "4", "--drop-path-rate", "0"]
     args = trainer.parse_args(
         ["--pipeline-stage", "learn-prototypes-supervised", "--output-dir", "x", "--pretrained-weights", "w", *data]
         + extra
     )
     config = trainer.learn_config(args, upstream=True)
-    assert config.drop_path_rate == 0.0 and not config.drop_last and config.export_epochs == (2, 4)
+    assert config.drop_path_rate == 0.0 and config.drop_last and config.export_epochs == (2, 4)
 
 
 def test_label_subset(tmp_path, toy_downstream):

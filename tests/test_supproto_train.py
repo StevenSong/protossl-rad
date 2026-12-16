@@ -127,7 +127,7 @@ def test_label_pos_weight():
 
 def test_train_end_to_end(tmp_path):
     model = make_model()
-    data, val = Toy(10), Toy(6, seed=1)
+    data, val = Toy(8), Toy(6, seed=1)
     last_layer = model.last_layer.weight.clone()
     backbone = {k: v.clone() for k, v in model.backbone.state_dict().items()}
     final = run_train(model, data, tmp_path, val=val)
@@ -236,7 +236,7 @@ def test_train_plateau_schedule(tmp_path, monkeypatch):
         autocast_dtype=None,
         log_every=2,
     )
-    run_train(model, Toy(10), tmp_path, val=Toy(6, seed=1), config=config)
+    run_train(model, Toy(8), tmp_path, val=Toy(6, seed=1), config=config)
     metrics = read_metrics(tmp_path)
     epochs = [m for m in metrics if m["event"] == "epoch"]
     assert [m["epoch"] for m in epochs] == [0, 1, 2, 3, 4]  # stopped before the 6th loss
@@ -268,10 +268,10 @@ def test_train_plateau_schedule(tmp_path, monkeypatch):
 
 
 def test_train_keeps_the_last_batch_and_exports_epochs(tmp_path):
-    # ProtoSSL MCRN's epoch length (no drop_last) and its trajectory exports
+    # by default ProtoSSL MCRN's epoch length (the last partial batch kept), and its trajectory exports
     model = make_model()
     data = Toy(10)
-    config = replace(CONFIG, drop_last=False, export_epochs=(1, 2))
+    config = replace(CONFIG, export_epochs=(1, 2))
     run_train(model, data, tmp_path, config=config)
     metrics = read_metrics(tmp_path)
     # 10 images, 4 per batch: 3 iterations per epoch, the last of 2 images
@@ -292,6 +292,10 @@ def test_train_keeps_the_last_batch_and_exports_epochs(tmp_path):
     _, bank, info = load_pretrained(str(tmp_path / "protossl_export.pth"))
     torch.testing.assert_close(bank.prototypes, model.bank.prototypes)
     assert info["meta"]["epochs"] == 3 and not info["meta"]["train_config"]["drop_last"]
+    # ProtoViT's drop_last: 2 whole batches per epoch
+    run_train(make_model(), data, tmp_path / "drop-last", config=replace(CONFIG, drop_last=True))
+    start = read_metrics(tmp_path / "drop-last")[0]
+    assert start["iters_per_epoch"] == 2 and start["images_seen"] == 3 * 2 * 4
 
 
 @pytest.mark.parametrize("export_epochs", [(3,), (0,), (2, 1), (1, 1)])
@@ -342,8 +346,8 @@ def _ddp_worker(rank, world, port, out):
         config = replace(CONFIG, schedule="plateau", max_epochs=4, plateau_patience=0, early_stopping_patience=2)
         run_train(model, data, f"{out}/plateau", val=Toy(5, seed=1), config=config)
         torch.save(model.state_dict(), f"{out}/plateau-rank{rank}.pt")
-        # no drop_last: DistributedSampler pads 13 images to 7 per rank -> 2 iterations, the second of 3 per rank
-        run_train(make_model(), data, f"{out}/keep-last", config=replace(CONFIG, drop_last=False, joint_epochs=0))
+        # ProtoViT's drop_last: 6 images per rank -> 1 iteration
+        run_train(make_model(), data, f"{out}/drop-last", config=replace(CONFIG, drop_last=True, joint_epochs=0))
     finally:
         dist.destroy_process_group()
 
@@ -357,15 +361,17 @@ def test_train_and_project_ddp(tmp_path):
     for k in a["backbone"]:
         torch.testing.assert_close(a["backbone"][k], b["backbone"][k])
     metrics = read_metrics(tmp_path / "train")
-    # 13 images over 2 ranks with drop_last: 6 per rank, 4 per batch -> 1 iteration per epoch
-    assert metrics[0]["world_size"] == 2 and metrics[0]["iters_per_epoch"] == 1
+    # 13 images over 2 ranks: DistributedSampler pads to 7 per rank, 4 per batch -> 2 iterations per epoch (the
+    # second of 3 images per rank)
+    assert metrics[0]["world_size"] == 2 and metrics[0]["iters_per_epoch"] == 2
+    assert metrics[0]["images_seen"] == 3 * 14
     assert all(m["val_images"] == 5 for m in metrics if m["event"] == "epoch")
     projection = next(m for m in read_metrics(tmp_path / "project") if m["event"] == "project")
     assert projection["val_images"] == 5 and projection["projected"] == N_LABELS * PPL
     _, bank, _ = load_pretrained(str(tmp_path / "project" / "protossl_export.pth"))
     torch.testing.assert_close(bank.prototypes, a["bank"])
-    keep_last = read_metrics(tmp_path / "keep-last")[0]
-    assert keep_last["iters_per_epoch"] == 2 and keep_last["images_seen"] == 14
+    drop_last = read_metrics(tmp_path / "drop-last")[0]
+    assert drop_last["iters_per_epoch"] == 1 and drop_last["images_seen"] == 2 * 4
     a, b = (torch.load(tmp_path / f"plateau-rank{r}.pt", weights_only=True) for r in range(2))
     for k in a:
         torch.testing.assert_close(a[k], b[k])

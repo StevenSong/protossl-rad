@@ -249,7 +249,7 @@ def learn_config(args: argparse.Namespace, upstream: bool) -> TrainConfig:
         plateau_patience=args.plateau_patience,
         early_stopping_patience=args.early_stopping_patience,
         drop_path_rate=args.drop_path_rate,
-        drop_last=not args.no_drop_last,
+        drop_last=args.drop_last,
         export_epochs=tuple(args.export_epochs or ()),
         warm_epochs=args.warm_epochs,
         joint_epochs=args.joint_epochs,
@@ -568,10 +568,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "as ProtoSSL MCRN; SupProto MCR trained with 0)",
     )
     training.add_argument(
-        "--no-drop-last",
+        "--drop-last",
         action="store_true",
-        help="keep each epoch's last partial batch: ceil(images / global batch) iterations per epoch, ProtoSSL "
-        "MCRN's epoch length (ProtoViT drops it)",
+        help="drop each epoch's last partial batch, as ProtoViT and SupProto MCR (default: keep it, ceil(images / "
+        "global batch) iterations per epoch, ProtoSSL MCRN's epoch length)",
     )
     training.add_argument(
         "--export-epochs",

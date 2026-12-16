@@ -67,10 +67,10 @@ class TrainConfig:
     # the backbone's stochastic depth, rising linearly with depth to this rate: ProtoViT's DeiT backbones' (timm's
     # drop_path_rate 0.1) and ProtoSSL MCRN's. SupProto MCR trained without
     drop_path_rate: float = 0.1
-    # ProtoViT's training loader drops each epoch's last partial batch. False keeps it, so an epoch is
-    # ceil(images / global batch) iterations, ProtoSSL MCRN's epoch length (DistributedSampler pads a rank's share
-    # with repeated images when the images don't split evenly over the ranks)
-    drop_last: bool = True
+    # keep each epoch's last partial batch: an epoch is ceil(images / global batch) iterations, ProtoSSL MCRN's epoch
+    # length (DistributedSampler pads a rank's share with repeated images when the images don't split evenly over the
+    # ranks). True = ProtoViT's training loader, which drops it (SupProto MCR trained so)
+    drop_last: bool = False
     # ProtoViT schedule: the epochs after which an extra export of the model so far is written,
     # protossl_export_epoch<NNN>.pth (e.g. at ProtoSSL MCRN's trajectory exports). the final export is always written
     export_epochs: tuple[int, ...] = ()
