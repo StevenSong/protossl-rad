@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test of experiments/supproto-mcrn.sh's chain, as stage runs of pretrain/supproto-mcrn-smoke at seed 0: the
-# same data, options and placement (learn-prototypes-supervised on 2 whole nodes x 4 GPUs x 40, then
+# same data, options and placement (learn-prototypes-supervised on kg35-nvl03 + nvl04 x 4 GPUs x 40, then
 # project-prototypes-supervised on one node's 4 GPUs, then verify_runs), but 1 warm + 1 joint epoch with every loop
 # capped at 20 batches (training, validation, the projection) and an extra export after epoch 1. It checks the 2-node
 # launch: in the learn job's log, the NCCL rings' cross-socket hops inside a node (1->2, 5->6) must be SHM/direct,
@@ -23,7 +23,7 @@ runs=$SHARED/runs/seed$SEED/$RUN
 [ -d $SHARED/data-manifests/mcrn-v1 ] ||
   { echo "mcrn-v1 isn't built: run experiments/data-manifests.sh first" >&2; exit 1; }
 
-l=$(s -N2 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
+l=$(s -N2 -w kg35-nvl03,kg35-nvl04 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
   --pipeline-stage learn-prototypes-supervised $MCRN $LEARN $CAP --pretrained-weights $DINOV2)
 p=$(s -d afterok:$l -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
   --pipeline-stage project-prototypes-supervised $MCRN $CAP \

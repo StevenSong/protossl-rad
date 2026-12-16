@@ -9,8 +9,9 @@
 #   - SupProto's (ProtoViT's) own method: its optimizers and 17 warm + 33 joint epochs with StepLR, its losses with
 #     the orthogonality loss (no subprototype or token KoLeo, no usage term, no per-source Sinkhorn-Knopp, no
 #     projector), plus ProtoSSL's subprototype cap (0.9) and coherence margin (0.3) as SupProto MCR
-# learn-prototypes-supervised (2 nodes) -> project-prototypes-supervised (ProtoViT's class-restricted push over the
-# training images, one node's 4 GPUs as SupProto MCR) as stage runs of pretrain/supproto-mcrn at seed 0, then
+# learn-prototypes-supervised (2 nodes, pinned to kg35-nvl03 + nvl04 as ProtoSSL MCRN) ->
+# project-prototypes-supervised (ProtoViT's class-restricted push over the training images, one node's 4 GPUs as
+# SupProto MCR) as stage runs of pretrain/supproto-mcrn at seed 0, then
 # verify_runs. A stage whose latest run has the same options, inputs and code is skipped. Check the projection's
 # source_reproduced in its metrics.jsonl, and in the learn job's log the NCCL rings: the cross-socket hops inside a
 # node (1->2, 5->6) must be SHM/direct, never NET. Run experiments/supproto-mcrn-smoke.sh first.
@@ -33,7 +34,7 @@ runs=$SHARED/runs/seed$SEED/$RUN
 [ -d $SHARED/data-manifests/mcrn-v1 ] ||
   { echo "mcrn-v1 isn't built: run experiments/data-manifests.sh first" >&2; exit 1; }
 
-l=$(s -N2 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
+l=$(s -N2 -w kg35-nvl03,kg35-nvl04 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
   --pipeline-stage learn-prototypes-supervised $MCRN $LEARN --pretrained-weights $DINOV2)
 p=$(s -d afterok:$l -N1 --ntasks-per-node=4 --gres=gpu:4 -- slurm/trainer.sh $RUN $SEED \
   --pipeline-stage project-prototypes-supervised $MCRN \
