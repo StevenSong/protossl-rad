@@ -64,8 +64,16 @@ class TrainConfig:
     # together only down to cosine 0.7, so with the cap they settle in [0.7, 0.9]. 0 = ProtoViT's, pulls toward 1
     coherence_margin: float = 0.3
     pos_weight: bool = True  # weight each label's positives by n_neg / n_pos over the training labels
-    # the backbone's stochastic depth (ProtoViT's backbones: 0.1); SupProto MCR trained without
-    drop_path_rate: float = 0.0
+    # the backbone's stochastic depth, rising linearly with depth to this rate: ProtoViT's DeiT backbones' (timm's
+    # drop_path_rate 0.1) and ProtoSSL MCRN's. SupProto MCR trained without
+    drop_path_rate: float = 0.1
+    # ProtoViT's training loader drops each epoch's last partial batch. False keeps it, so an epoch is
+    # ceil(images / global batch) iterations, ProtoSSL MCRN's epoch length (DistributedSampler pads a rank's share
+    # with repeated images when the images don't split evenly over the ranks)
+    drop_last: bool = True
+    # ProtoViT schedule: the epochs after which an extra export of the model so far is written,
+    # protossl_export_epoch<NNN>.pth (e.g. at ProtoSSL MCRN's trajectory exports). the final export is always written
+    export_epochs: tuple[int, ...] = ()
     autocast_dtype: str | None = "bfloat16"  # the forward pass, None = float32
     log_every: int = 50
     max_batches: int | None = None  # smoke tests: caps the batches of every epoch, validation and the projection
@@ -143,7 +151,8 @@ class _Run:
             "max_mem_reserved_gib": torch.cuda.max_memory_reserved(self.device) / 2**30,
         }
 
-    def loader(self, dataset: Dataset, *, shuffle: bool, sampler=None) -> DataLoader:
+    def loader(self, dataset: Dataset, *, shuffle: bool, sampler=None, drop_last: bool | None = None) -> DataLoader:
+        # drop_last: default shuffle (training drops the last partial batch, evaluation keeps it)
         workers = self.config.num_workers
         return DataLoader(
             dataset,
@@ -152,7 +161,7 @@ class _Run:
             shuffle=False,
             num_workers=workers,
             pin_memory=self.device.type == "cuda",
-            drop_last=shuffle,
+            drop_last=shuffle if drop_last is None else drop_last,
             persistent_workers=shuffle and workers > 0,
         )
 
@@ -247,6 +256,15 @@ def train(
         raise ValueError(f"unknown schedule {config.schedule}, expected one of {SCHEDULES}")
     if config.schedule == "plateau" and val_dataset is None:
         raise ValueError("the plateau schedule needs validation images")
+    if config.export_epochs and (
+        config.schedule != "protovit"
+        or sorted(set(config.export_epochs)) != list(config.export_epochs)
+        or not 0 < config.export_epochs[0] <= config.export_epochs[-1] < config.warm_epochs + config.joint_epochs
+    ):
+        raise ValueError(
+            f"export_epochs {config.export_epochs}: increasing epochs before the last of the protovit schedule's "
+            f"{config.warm_epochs + config.joint_epochs} (its final export is always written)"
+        )
     if len(label_names) != model.n_labels or train_labels.shape[1] != model.n_labels:
         raise ValueError(
             f"the model has {model.n_labels} labels, got {len(label_names)} names, labels {tuple(train_labels.shape)}"
@@ -268,10 +286,17 @@ def train(
     else:
         ddp = model
     sampler = DistributedSampler(
-        train_dataset, num_replicas=run.world, rank=run.rank, shuffle=True, seed=config.seed, drop_last=True
+        train_dataset,
+        num_replicas=run.world,
+        rank=run.rank,
+        shuffle=True,
+        seed=config.seed,
+        drop_last=config.drop_last,
     )
-    loader = run.loader(train_dataset, shuffle=True, sampler=sampler)
+    loader = run.loader(train_dataset, shuffle=True, sampler=sampler, drop_last=config.drop_last)
     iters_per_epoch = len(loader) if config.max_batches is None else min(len(loader), config.max_batches)
+    # a rank's images per epoch: whole batches, or with drop_last off its whole share (the last batch partial)
+    rank_images_per_epoch = min(len(sampler), iters_per_epoch * config.batch_size_per_gpu)
     planned_epochs = config.warm_epochs + config.joint_epochs if config.schedule == "protovit" else None
     run.log(
         {
@@ -280,9 +305,7 @@ def train(
             "global_batch": run.world * config.batch_size_per_gpu,
             "train_images": len(train_dataset),  # type: ignore[arg-type]
             "iters_per_epoch": iters_per_epoch,
-            "images_seen": None
-            if planned_epochs is None
-            else planned_epochs * iters_per_epoch * run.world * config.batch_size_per_gpu,
+            "images_seen": None if planned_epochs is None else planned_epochs * rank_images_per_epoch * run.world,
             "pos_weight": None if pos_weight is None else pos_weight.tolist(),
             "config": asdict(config),
         }
@@ -342,6 +365,22 @@ def train(
 
     record: dict = {}
     selected: dict = {}
+
+    def export_meta() -> dict:
+        return {
+            **meta,
+            "pipeline_stage": "learn-prototypes-supervised",
+            "objective": "supproto",
+            "label_names": run.label_names,
+            "n_prototypes_per_label": model.n_prototypes_per_label,
+            "projected": False,
+            "train_config": asdict(config),
+            "pos_weight": None if pos_weight is None else pos_weight.tolist(),
+            "epochs": epoch,
+            "iterations": iteration,
+            **selected,
+        }
+
     if config.schedule == "protovit":
         for stage, n_epochs in (("warm", config.warm_epochs), ("joint", config.joint_epochs)):
             if n_epochs == 0:
@@ -359,6 +398,8 @@ def train(
                     scheduler.step()
                 record["elapsed_s"] = time.time() - start
                 run.log(record)
+                if epoch in config.export_epochs:
+                    _export(run, vit_config, preprocessing, export_meta(), name=f"protossl_export_epoch{epoch:03d}.pth")
     else:
         # Lightning's ReduceLROnPlateau, EarlyStopping and ModelCheckpoint on val_loss, as ProtoSSL's fine-tuning.
         # val_loss is all-reduced, so every rank takes the same decisions and keeps the same model
@@ -383,24 +424,7 @@ def train(
         model.load_state_dict(best_state)
         run.log({"event": "selected", **selected, "epochs": epoch})
 
-    _export(
-        run,
-        vit_config,
-        preprocessing,
-        {
-            **meta,
-            "pipeline_stage": "learn-prototypes-supervised",
-            "objective": "supproto",
-            "label_names": run.label_names,
-            "n_prototypes_per_label": model.n_prototypes_per_label,
-            "projected": False,
-            "train_config": asdict(config),
-            "pos_weight": None if pos_weight is None else pos_weight.tolist(),
-            "epochs": epoch,
-            "iterations": iteration,
-            **selected,
-        },
-    )
+    _export(run, vit_config, preprocessing, export_meta())
     if dist.is_available() and dist.is_initialized():
         dist.barrier()
     return record
@@ -446,8 +470,8 @@ def project(
     return record
 
 
-def _export(run: _Run, vit_config: dict, preprocessing: dict, meta: dict) -> None:
-    # the model as the stage's protossl-vit-v1 export, protossl_export.pth in the output dir (rank 0)
+def _export(run: _Run, vit_config: dict, preprocessing: dict, meta: dict, name: str = EXPORT_NAME) -> None:
+    # the model as a protossl-vit-v1 export in the output dir (rank 0): the stage's protossl_export.pth by default
     if not run.is_main:
         return
     model = run.model
@@ -460,10 +484,10 @@ def _export(run: _Run, vit_config: dict, preprocessing: dict, meta: dict) -> Non
         preprocessing=preprocessing,
         meta=meta,
     )
-    path = os.path.join(run.output_dir, EXPORT_NAME)
+    path = os.path.join(run.output_dir, name)
     torch.save(export, f"{path}.tmp")
     os.replace(f"{path}.tmp", path)
-    run.log({"event": "export", "path": path, "projected": meta["projected"]})
+    run.log({"event": "export", "path": path, "projected": meta["projected"], "epochs": meta.get("epochs")})
 
 
 @torch.no_grad()

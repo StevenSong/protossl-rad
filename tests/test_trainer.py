@@ -374,7 +374,7 @@ def test_fine_tune_stages_end_to_end(tmp_path, toy_env, monkeypatch):
     assert not torch.equal(bank.prototypes, assigned_bank.prototypes)
     meta = info["meta"]
     config = meta["train_config"]
-    assert config["schedule"] == "plateau" and config["drop_path_rate"] == trainer.FINE_TUNE_DROP_PATH_RATE
+    assert config["schedule"] == "plateau" and config["drop_path_rate"] == 0.1
     assert config["max_epochs"] == 3 and config["plateau_patience"] == 0
     assert meta["selected_epoch"] == min(range(len(epochs)), key=lambda i: epochs[i]["val_loss"])
     assert meta["source_meta"]["objective"] == "assigned" and meta["n_prototypes_per_label"] == 2
@@ -383,12 +383,20 @@ def test_fine_tune_stages_end_to_end(tmp_path, toy_env, monkeypatch):
     embeddings = torch.load(tmp_path / "embed" / "embeddings.pt", weights_only=False)
     assert embeddings["train"]["embeddings"].shape == (16, 6)
     assert embeddings["meta"]["source_meta"]["train_config"]["schedule"] == "plateau"  # the projection keeps the meta
-    # upstream keeps SupProto MCR's ProtoViT schedule without drop path
+    # upstream keeps ProtoViT's schedule; drop path 0.1 (ProtoViT's DeiT backbones) both ways
     args = trainer.parse_args(
         ["--pipeline-stage", "learn-prototypes-supervised", "--output-dir", "x", "--pretrained-weights", "w", *data]
     )
     assert trainer.learn_config(args, upstream=True).schedule == "protovit"
-    assert trainer.learn_config(args, upstream=True).drop_path_rate == 0.0
+    config = trainer.learn_config(args, upstream=True)
+    assert config.drop_path_rate == 0.1 and config.drop_last and config.export_epochs == ()
+    extra = ["--no-drop-last", "--export-epochs", "2", "4", "--drop-path-rate", "0"]
+    args = trainer.parse_args(
+        ["--pipeline-stage", "learn-prototypes-supervised", "--output-dir", "x", "--pretrained-weights", "w", *data]
+        + extra
+    )
+    config = trainer.learn_config(args, upstream=True)
+    assert config.drop_path_rate == 0.0 and not config.drop_last and config.export_epochs == (2, 4)
 
 
 def test_label_subset(tmp_path, toy_downstream):

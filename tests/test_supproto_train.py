@@ -267,6 +267,45 @@ def test_train_plateau_schedule(tmp_path, monkeypatch):
         run_train(make_model(), Toy(10), tmp_path / "bad", config=replace(config, schedule="cosine"))
 
 
+def test_train_keeps_the_last_batch_and_exports_epochs(tmp_path):
+    # ProtoSSL MCRN's epoch length (no drop_last) and its trajectory exports
+    model = make_model()
+    data = Toy(10)
+    config = replace(CONFIG, drop_last=False, export_epochs=(1, 2))
+    run_train(model, data, tmp_path, config=config)
+    metrics = read_metrics(tmp_path)
+    # 10 images, 4 per batch: 3 iterations per epoch, the last of 2 images
+    assert metrics[0]["iters_per_epoch"] == 3 and metrics[0]["images_seen"] == 3 * 10
+    assert [m["iteration"] for m in metrics if m["event"] == "epoch"] == [3, 6, 9]
+    exports = [m for m in metrics if m["event"] == "export"]
+    assert [os.path.basename(m["path"]) for m in exports] == [
+        "protossl_export_epoch001.pth",
+        "protossl_export_epoch002.pth",
+        "protossl_export.pth",
+    ]
+    assert [m["epochs"] for m in exports] == [1, 2, 3]
+    for name, epochs in (("protossl_export_epoch001.pth", 1), ("protossl_export_epoch002.pth", 2)):
+        _, bank, info = load_pretrained(str(tmp_path / name))
+        assert info["meta"]["epochs"] == epochs and info["meta"]["iterations"] == 3 * epochs
+        assert info["meta"]["projected"] is False and tuple(info["meta"]["train_config"]["export_epochs"]) == (1, 2)
+        assert not torch.equal(bank.prototypes, model.bank.prototypes)  # trained on after the export
+    _, bank, info = load_pretrained(str(tmp_path / "protossl_export.pth"))
+    torch.testing.assert_close(bank.prototypes, model.bank.prototypes)
+    assert info["meta"]["epochs"] == 3 and not info["meta"]["train_config"]["drop_last"]
+
+
+@pytest.mark.parametrize("export_epochs", [(3,), (0,), (2, 1), (1, 1)])
+def test_train_rejects_bad_export_epochs(tmp_path, export_epochs):
+    with pytest.raises(ValueError, match="export_epochs"):
+        run_train(make_model(), Toy(8), tmp_path, config=replace(CONFIG, export_epochs=export_epochs))
+
+
+def test_train_rejects_export_epochs_with_the_plateau_schedule(tmp_path):
+    config = replace(CONFIG, schedule="plateau", export_epochs=(1,))
+    with pytest.raises(ValueError, match="export_epochs"):
+        run_train(make_model(), Toy(8), tmp_path, val=Toy(4, seed=1), config=config)
+
+
 def test_train_rejects_bad_inputs(tmp_path):
     data = Toy(8)
     with pytest.raises(ValueError, match="labels"):
@@ -303,6 +342,8 @@ def _ddp_worker(rank, world, port, out):
         config = replace(CONFIG, schedule="plateau", max_epochs=4, plateau_patience=0, early_stopping_patience=2)
         run_train(model, data, f"{out}/plateau", val=Toy(5, seed=1), config=config)
         torch.save(model.state_dict(), f"{out}/plateau-rank{rank}.pt")
+        # no drop_last: DistributedSampler pads 13 images to 7 per rank -> 2 iterations, the second of 3 per rank
+        run_train(make_model(), data, f"{out}/keep-last", config=replace(CONFIG, drop_last=False, joint_epochs=0))
     finally:
         dist.destroy_process_group()
 
@@ -323,6 +364,8 @@ def test_train_and_project_ddp(tmp_path):
     assert projection["val_images"] == 5 and projection["projected"] == N_LABELS * PPL
     _, bank, _ = load_pretrained(str(tmp_path / "project" / "protossl_export.pth"))
     torch.testing.assert_close(bank.prototypes, a["bank"])
+    keep_last = read_metrics(tmp_path / "keep-last")[0]
+    assert keep_last["iters_per_epoch"] == 2 and keep_last["images_seen"] == 14
     a, b = (torch.load(tmp_path / f"plateau-rank{r}.pt", weights_only=True) for r in range(2))
     for k in a:
         torch.testing.assert_close(a[k], b[k])

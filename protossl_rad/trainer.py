@@ -71,16 +71,14 @@ DINOV2_PREPROCESSING = {"image_size": IMAGE_SIZE, "mean": list(RAD_DINO_MEAN), "
 SUPPROTO_PROTOTYPES_PER_LABEL = 147
 # ProtoSSL's ECG experiments (configs/target-guided-14ppl.yaml)
 ASSIGNED_PROTOTYPES_PER_LABEL = 14
-# downstream learn-prototypes-supervised's backbone stochastic depth: ProtoViT's (its DeiT backbones). upstream keeps
-# TrainConfig's 0, as SupProto MCR trained
-FINE_TUNE_DROP_PATH_RATE = 0.1
 ASSIGNMENT_STRATEGIES = ("ilp_effect_size",)
 
 
 def init_distributed() -> torch.device:
     """
-    torchrun's env, or one srun task per GPU on one node (SLURM_PROCID / SLURM_NTASKS / SLURM_LOCALID, the GPU
-    SLURM_LOCALID among the node's visible GPUs), or a single process. no device_id to init_process_group: with one,
+    torchrun's env, or one srun task per GPU (SLURM_PROCID / SLURM_NTASKS / SLURM_LOCALID, the GPU SLURM_LOCALID among
+    the node's visible GPUs; on several nodes MASTER_ADDR = the first node, which slurm/trainer.sh sets), or a single
+    process. no device_id to init_process_group: with one,
     torch 2.7 creates the NCCL communicators eagerly and nonblocking, which can deadlock the NCCL watchdog (see
     slurm/trainer.sh's TORCH_NCCL_USE_COMM_NONBLOCKING)
     """
@@ -89,14 +87,17 @@ def init_distributed() -> torch.device:
         torch.cuda.set_device(local)
         dist.init_process_group("nccl")
     elif int(os.environ.get("SLURM_NTASKS", "1")) > 1:
-        if int(os.environ["SLURM_JOB_NUM_NODES"]) != 1:
-            raise RuntimeError("one node only (see slurm/trainer.sh)")
+        address = "127.0.0.1"
+        if int(os.environ["SLURM_JOB_NUM_NODES"]) > 1:
+            address = os.environ.get("MASTER_ADDR", "")
+            if not address:
+                raise RuntimeError("several nodes need MASTER_ADDR, the first node (see slurm/trainer.sh)")
         local = int(os.environ["SLURM_LOCALID"])
         torch.cuda.set_device(local)
         port = 20000 + int(os.environ["SLURM_JOB_ID"]) % 20000
         dist.init_process_group(
             "nccl",
-            init_method=f"tcp://127.0.0.1:{port}",
+            init_method=f"tcp://{address}:{port}",
             rank=int(os.environ["SLURM_PROCID"]),
             world_size=int(os.environ["SLURM_NTASKS"]),
         )
@@ -241,16 +242,15 @@ def _config(args: argparse.Namespace, **kwargs) -> TrainConfig:
 
 def learn_config(args: argparse.Namespace, upstream: bool) -> TrainConfig:
     # learn-prototypes-supervised's: upstream ProtoViT's warm + joint epochs, downstream ProtoSSL's fine-tuning
-    drop_path_rate = args.drop_path_rate
-    if drop_path_rate is None:
-        drop_path_rate = TrainConfig.drop_path_rate if upstream else FINE_TUNE_DROP_PATH_RATE
     return _config(
         args,
         schedule="protovit" if upstream else "plateau",
         max_epochs=args.max_epochs,
         plateau_patience=args.plateau_patience,
         early_stopping_patience=args.early_stopping_patience,
-        drop_path_rate=drop_path_rate,
+        drop_path_rate=args.drop_path_rate,
+        drop_last=not args.no_drop_last,
+        export_epochs=tuple(args.export_epochs or ()),
         warm_epochs=args.warm_epochs,
         joint_epochs=args.joint_epochs,
         joint_lr_step_epochs=args.joint_lr_step_epochs,
@@ -563,8 +563,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     training.add_argument(
         "--drop-path-rate",
         type=float,
-        help=f"the backbone's stochastic depth (default: downstream ProtoViT's {FINE_TUNE_DROP_PATH_RATE}, "
-        f"upstream {TrainConfig.drop_path_rate} as SupProto MCR)",
+        default=defaults.drop_path_rate,
+        help="the backbone's stochastic depth, linear in depth up to this rate (default: ProtoViT's DeiT backbones', "
+        "as ProtoSSL MCRN; SupProto MCR trained with 0)",
+    )
+    training.add_argument(
+        "--no-drop-last",
+        action="store_true",
+        help="keep each epoch's last partial batch: ceil(images / global batch) iterations per epoch, ProtoSSL "
+        "MCRN's epoch length (ProtoViT drops it)",
+    )
+    training.add_argument(
+        "--export-epochs",
+        type=int,
+        nargs="+",
+        metavar="EPOCH",
+        help="upstream: also export the model after each of these epochs, protossl_export_epoch<NNN>.pth (e.g. at "
+        "ProtoSSL MCRN's trajectory exports)",
     )
     fine_tune = parser.add_argument_group(
         "learn-prototypes-supervised downstream (ProtoSSL's -ft: plateau lr and early stopping on val_loss)"
