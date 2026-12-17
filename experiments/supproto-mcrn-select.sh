@@ -33,15 +33,11 @@ while read -r labels manifest dataset root; do
   [ -d $SHARED/data-manifests/$manifest ] ||
     { echo "$manifest isn't built: run experiments/data-manifests.sh first" >&2; exit 1; }
 done <<<"$LABEL_SETS"
-# to submit while experiments/supproto-mcrn.sh still runs: SBATCH_DEPENDENCY=afterok:<its verify job> bash <this>.
-# sbatch takes it as the dependency of every job without its own -d (the pushes, ep50's readouts), the rest follow
-if [[ -z ${SBATCH_DEPENDENCY:-} ]]; then
-  for e in $(seq -f %03g 2 2 48); do
-    [ -f $LEARNED/protossl_export_epoch$e.pth ] ||
-      { echo "no $LEARNED/protossl_export_epoch$e.pth: run experiments/supproto-mcrn.sh first" >&2; exit 1; }
-  done
-  [ -f $FINAL ] || { echo "no SupProto MCRN projection: run experiments/supproto-mcrn.sh first" >&2; exit 1; }
-fi
+for e in $(seq -f %03g 2 2 48); do
+  [ -f $LEARNED/protossl_export_epoch$e.pth ] ||
+    { echo "no $LEARNED/protossl_export_epoch$e.pth: run experiments/supproto-mcrn.sh first" >&2; exit 1; }
+done
+[ -f $FINAL ] || { echo "no SupProto MCRN projection: run experiments/supproto-mcrn.sh first" >&2; exit 1; }
 
 ids="" dep="" latest="" candidates=""
 for e in $(seq -f %02g 2 2 50); do
