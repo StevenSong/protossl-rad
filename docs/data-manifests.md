@@ -387,7 +387,9 @@ included. So they don't depend on the split or the subset.
 The image cache is node-local, under the dataset's name. `cache_cxr_images --data-manifest DIR --dataset NAME ROOT`
 caches a manifest's images of a dataset, and `check_cxr_cache --data-manifest DIR --dataset NAME ROOT ...` checks them.
 This mode covers datasets without a source dataset class, such as ChestX-ray14. Pretraining doesn't build the cache,
-so `experiments/image-cache.sh` builds `mcrn-v1`'s on every node, and `experiments/image-cache-mcrnb.sh` `mcrnb-v1`'s.
+so `experiments/image-cache.sh` builds `mcrn-v1`'s on every node. `experiments/image-cache-mcrnb.sh` builds
+`mcrnb-v1`'s on one node and copies it to the others (`slurm/copy-image-cache.sh`: rsync of the missing files, no
+completeness markers), then checks every node.
 
 ## Caveats
 
