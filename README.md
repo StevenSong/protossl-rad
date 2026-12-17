@@ -74,7 +74,8 @@ no fine-tuning:
    (see the note below).
 3. compute-embeddings: the projected prototypes' activations on train / val / test.
 4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (ProtoSSL's fixed C = 5e-4), scored
-   on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals.
+   on val and test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals. Nothing is tuned on
+   val; checkpoint selection reads it (`probs.pt` keeps each part's logits and patients).
 
 `slurm/ila.sh` chains them in one 1-GPU job, each a stage run, the probe's (`report.json`, `probs.pt`) named
 linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; `google-four-findings-transfer.sh`,
@@ -83,6 +84,19 @@ linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; 
     slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <protossl-vit-v1 export> \
         --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
         [--train-subset N]
+
+### Checkpoint selection
+
+The MCRN models' released checkpoint is picked on downstream validation AUROC, as RAD-DINO did, by one rule fixed in
+advance for both arms (`protossl_rad.tools.select_checkpoint`). The candidates are every 2 epochs (25). Each is read
+out by frozen transfer to the overlap label sets of brax-v2, vindr-v3 and padchest-v3, on the full train splits:
+pila for ProtoSSL MCRN, and SupProto's own upstream push (1 GPU each) then rila for SupProto MCRN. The criterion labels
+are those with >= 20 val positives. The score is the mean over the three label sets of each one's macro val AUROC,
+smoothed over a 3-checkpoint window. The final checkpoint is kept unless the paired patient-bootstrap 95% lower bound
+of (smoothed argmax - final) is > 0 (1,000 draws shared by all candidates). The stage run
+`pretrain/<model>/select-checkpoint` (`slurm/select-checkpoint.sh`) writes `selection.json` and a copy of the chosen
+export, which the reported runs (test, training subsets, -ft) read. `experiments/protossl-mcrn-select.sh` and
+`experiments/supproto-mcrn-select.sh` run it per arm.
 
 ### Fine-tuned transfer
 

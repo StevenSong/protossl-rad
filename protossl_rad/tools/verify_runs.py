@@ -3,14 +3,15 @@ jobs are done:
 
     python -m protossl_rad.tools.verify_runs <run dir or output file>...
 
-Every stage output in them (protossl_export.pth, embeddings.pt, a probe's report.json) records the sha256 of what it
-read: its weights or embeddings, and its data manifest. Each recorded input must be either one of the given outputs
-(found by its sha256, wherever the stage read it from, e.g. a node-local copy) or the file still at its recorded path
-with that sha256 (the chain's starting points: third-party weights, exports of other experiments). An input read
-through a latest/ that has moved on since fails, as it should for a chain of latest dirs; to verify an older version,
-give the version dirs it read. Each data manifest must still have the recorded provenance.json sha256, data.csv must
-match it, and so must the label files of the label set the stage used, if any. Checking every output's direct inputs
-checks the chain end to end. Re-deriving a manifest from its source datasets is
+Every stage output in them (protossl_export.pth, embeddings.pt, a probe's report.json, a checkpoint selection's
+selection.json) records the sha256 of what it read: its weights or embeddings (a selection: every candidate's export and
+probe files), and its data manifest. A selection's protossl_export.pth is the copy of the export it chose. Each recorded
+input must be either one of the given outputs (found by its sha256, wherever the stage read it from, e.g. a node-local
+copy) or the file still at its recorded path with that sha256 (the chain's starting points: third-party weights, exports
+of other experiments). An input read through a latest/ that has moved on since fails, as it should for a chain of latest
+dirs; to verify an older version, give the version dirs it read. Each data manifest must still have the recorded
+provenance.json sha256, data.csv must match it, and so must the label files of the label set the stage used, if any.
+Checking every output's direct inputs checks the chain end to end. Re-deriving a manifest from its source datasets is
 `protossl_rad.tools.build_data_manifest verify`. Exits non-zero if anything doesn't match.
 """
 
@@ -29,7 +30,8 @@ from protossl_rad.datasets.cxr._manifest_labels import read_raw_labels
 EXPORT_FILE = "protossl_export.pth"
 EMBEDDINGS_FILE = "embeddings.pt"
 REPORT_FILE = "report.json"
-OUTPUT_FILES = (EXPORT_FILE, EMBEDDINGS_FILE, REPORT_FILE)
+SELECTION_FILE = "selection.json"
+OUTPUT_FILES = (EXPORT_FILE, EMBEDDINGS_FILE, REPORT_FILE, SELECTION_FILE)
 
 
 def find_outputs(paths: list[str]) -> list[str]:
@@ -50,6 +52,25 @@ def stage_record(path: str) -> dict:
     """
     :returns: the record of what wrote the output: weights (or embeddings), data manifest, label set, commit, job
     """
+    selection = os.path.join(os.path.dirname(path), SELECTION_FILE)
+    if os.path.basename(path) == SELECTION_FILE:
+        with open(path) as f:
+            s = json.load(f)
+        inputs = []
+        for c in s["inputs"]:
+            inputs.append((f"{c['name']} export", c["export_realpath"], c["export_sha256"]))
+            for ls, probe in c["probes"].items():
+                for f in ("report.json", "probs.pt"):
+                    # the version it read, also if the probe was given as a latest/ that moved on since
+                    path = os.path.join(probe["realpath"], f)
+                    inputs.append((f"{c['name']} {ls} probe", path, probe[f"{f}_sha256"]))
+        return {"pipeline_stage": "select-checkpoint", "inputs": inputs, **_job(s)}
+    if os.path.basename(path) == EXPORT_FILE and os.path.isfile(selection):
+        # the chosen export, copied: the stage that wrote it is the selection
+        with open(selection) as f:
+            s = json.load(f)
+        chosen = [("chosen export", s["chosen_export"], s["chosen_export_sha256"])]
+        return {"pipeline_stage": f"select-checkpoint (copy of {s['chosen']})", "inputs": chosen, **_job(s)}
     if os.path.basename(path) == REPORT_FILE:
         with open(path) as f:
             report = json.load(f)
@@ -70,6 +91,10 @@ def stage_record(path: str) -> dict:
         "commit": record.get("commit"),
         "slurm_job_id": record.get("slurm_job_id"),
     }
+
+
+def _job(record: dict) -> dict:
+    return {"commit": record.get("commit"), "slurm_job_id": record.get("slurm_job_id")}
 
 
 class Hashes:

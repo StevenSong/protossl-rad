@@ -270,14 +270,17 @@ def test_probe_fixed_c_and_bootstrap():
     y = {p: (torch.rand(n, 2, generator=gen) < 0.5).long() for p, n in [("train", 80), ("val", 20), ("test", 40)]}
     x = {p: v.float() * 2 + 0.5 * torch.randn(v.shape, generator=gen) for p, v in y.items()}  # separable-ish
     ids = {p: torch.arange(len(v)) // 2 for p, v in y.items()}
-    report, probs = probe(x, y, ids, ["a", "b"], n_boot=50)
+    report, logits = probe(x, y, ids, ["a", "b"], n_boot=50)
     assert report["C"] == PROBE_C
-    assert set(report["parts"]) == {"test"} and probs["test"].shape == (40, 2)
+    assert set(report["parts"]) == {"val", "test"} and logits["test"].shape == (40, 2)
     r = report["parts"]["test"]
     assert r["macro_auroc"] > 0.9
     assert r["macro_auroc_ci"][0] <= r["macro_auroc"] <= r["macro_auroc_ci"][1] + 1e-9
     assert set(r["auprc_ci"]) == {"a", "b"}
-    del x["val"], y["val"], ids["val"]  # val is not needed
+    # each part's bootstrap is its own: without val, test's intervals are unchanged
+    del x["val"], y["val"], ids["val"]
+    alone, _ = probe(x, y, ids, ["a", "b"], n_boot=50)
+    assert alone["parts"]["test"] == r and set(alone["parts"]) == {"test"}
     report, _ = probe(x, y, ids, ["a", "b"], n_boot=0)
     assert "macro_auroc_ci" not in report["parts"]["test"]
 
@@ -291,7 +294,7 @@ def test_probe_has_sklearns_c_optimum():
     c, ids = 0.05, torch.arange(200)
     parts = ("train", "test")
     x_parts, y_parts, id_parts = (dict.fromkeys(parts, v) for v in (x, y, ids))
-    _, probs = probe(x_parts, y_parts, id_parts, ["a", "b"], c=c, n_boot=0)
+    _, logits = probe(x_parts, y_parts, id_parts, ["a", "b"], c=c, n_boot=0)
     z = (x - x.mean(0)) / x.std(0)
     for label in range(2):
         known = y[:, label] != UNKNOWN_LABEL
@@ -309,7 +312,7 @@ def test_probe_has_sklearns_c_optimum():
 
         opt.step(closure)
         expected = torch.sigmoid(z @ w + b).detach()
-        torch.testing.assert_close(probs["test"][:, label].double(), expected, atol=1e-4, rtol=0)
+        torch.testing.assert_close(torch.sigmoid(logits["test"][:, label]).double(), expected, atol=1e-4, rtol=0)
 
 
 def test_assigned_supproto_matches_as_its_source():

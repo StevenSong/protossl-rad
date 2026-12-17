@@ -258,10 +258,12 @@ def test_ila_stages_end_to_end(tmp_path, toy_downstream):
     )
     with open(tmp_path / "probe" / "report.json") as f:
         report = json.load(f)
-    assert set(report["parts"]) == {"test"} and report["n_images"] == {"train": 16, "val": 8, "test": 10}
+    assert set(report["parts"]) == {"val", "test"} and report["n_images"] == {"train": 16, "val": 8, "test": 10}
     assert report["embeddings_meta"]["pretrained_weights_sha256"] == projected[1]
     probs = torch.load(tmp_path / "probe" / "probs.pt", weights_only=True)
     assert probs["test"]["probs"].shape == (10, 3) and len(probs["test"]["image_keys"]) == 10
+    assert probs["val"]["source_ids"].tolist() == embeddings["val"]["source_ids"].tolist()
+    torch.testing.assert_close(probs["val"]["probs"], torch.sigmoid(probs["val"]["logits"]))
 
 
 def test_stages_check_their_inputs(tmp_path, toy_downstream):

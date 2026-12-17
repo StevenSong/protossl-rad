@@ -33,10 +33,11 @@ def probe(
     seed: int = 0,
 ) -> tuple[dict, dict[str, torch.Tensor]]:
     """
-    embeddings / labels / source_ids: part -> (N, D) / (N, C) / (N,), with "train" (fit), every other part but "val" is
-    scored. one logistic regression per label on embeddings standardized with the train statistics, regularized as
-    sklearn's LogisticRegression(C=c). returns the report (per scored part: AUROC / AUPRC per label and macro, with 95%
-    patient-bootstrap intervals) and part -> (N, C) probabilities. on the CPU, as ProtoSSL's
+    embeddings / labels / source_ids: part -> (N, D) / (N, C) / (N,), with "train" (fit), every other part is scored
+    (val too: nothing is tuned on it, checkpoint selection reads it). one logistic regression per label on embeddings
+    standardized with the train statistics, regularized as sklearn's LogisticRegression(C=c). returns the report (per
+    scored part: AUROC / AUPRC per label and macro, with 95% patient-bootstrap intervals, each part's resamples drawn
+    from its own generator seeded with seed) and scored part -> (N, C) logits. on the CPU, as ProtoSSL's
     """
     x_train = embeddings["train"].float().cpu()
     mean, std = x_train.mean(0), x_train.std(0).clamp(min=1e-6)
@@ -47,13 +48,13 @@ def probe(
     n_known = (y_train != UNKNOWN_LABEL).sum(0).clamp(min=1).float()
     w, b = fit_probe(z["train"], y_train, 1 / (y_train.shape[1] * c * n_known))
     report = {"C": c, "parts": {}}
-    probs = {}
-    gen = torch.Generator().manual_seed(seed)
+    out = {}
     for part in embeddings:
-        if part in ("train", "val"):
+        if part == "train":
             continue
-        logits = z[part] @ w + b
-        probs[part] = torch.sigmoid(logits)
+        # per part, so adding a part leaves the others' intervals as they were
+        gen = torch.Generator().manual_seed(seed)
+        out[part] = logits = z[part] @ w + b
         r = _scores(logits, labels[part], label_names)
         order, starts, counts = _patient_index(source_ids[part])
         boot_auroc, boot_ap = [], []
@@ -69,7 +70,7 @@ def probe(
             r["auprc_ci"] = {n: _ci_or_none(boot_ap[:, c]) for c, n in enumerate(label_names)}
         r["n_positive"] = {n: int((labels[part][:, c] == 1).sum()) for c, n in enumerate(label_names)}
         report["parts"][part] = r
-    return report, probs
+    return report, out
 
 
 def _ci_or_none(x: torch.Tensor) -> list[float] | None:

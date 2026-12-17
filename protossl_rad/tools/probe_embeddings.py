@@ -1,11 +1,13 @@
 """The linear probe on a compute-embeddings stage's embeddings.pt (as ProtoSSL's scripts/_linear_probe.py +
 _eval_probs_bootstrapped.py): one logistic regression per label on the standardized train embeddings with ProtoSSL's
-fixed C (sklearn's convention), scored on test with AUROC / AUPRC per label and macro and 95% patient-bootstrap
-intervals (ProtoSSL: a per-label image bootstrap). On the CPU, as ProtoSSL's.
+fixed C (sklearn's convention), scored on val and test with AUROC / AUPRC per label and macro and 95% patient-bootstrap
+intervals (ProtoSSL: a per-label image bootstrap; val isn't used to tune anything here, checkpoint selection reads it).
+On the CPU, as ProtoSSL's.
 
     python -m protossl_rad.tools.probe_embeddings --prototype-embeddings <embeddings.pt> --output-path <empty dir>
 
-writes report.json (and prints it) and probs.pt (test part -> (N, C) probabilities, its image_keys and labels).
+writes report.json (and prints it) and probs.pt (scored part -> (N, C) probabilities and logits, its labels,
+image_keys and source_ids: what a paired bootstrap over checkpoints needs, see protossl_rad.tools.select_checkpoint).
 """
 
 import argparse
@@ -41,7 +43,7 @@ def main(argv: list[str] | None = None) -> None:
     missing = {"train", "test"} - set(parts)
     if missing:
         raise ValueError(f"{args.prototype_embeddings} has no {sorted(missing)} part")
-    report, probs = probe(
+    report, logits = probe(
         {p: data[p]["embeddings"] for p in parts},
         {p: data[p]["labels"] for p in parts},
         {p: data[p]["source_ids"] for p in parts},
@@ -65,7 +67,16 @@ def main(argv: list[str] | None = None) -> None:
     with open(os.path.join(args.output_path, "report.json.tmp"), "w") as f:
         json.dump(report, f, indent=2)
     os.replace(os.path.join(args.output_path, "report.json.tmp"), os.path.join(args.output_path, "report.json"))
-    out = {p: {"probs": probs[p], "labels": data[p]["labels"], "image_keys": data[p]["image_keys"]} for p in probs}
+    out = {
+        p: {
+            "probs": torch.sigmoid(x),
+            "logits": x,
+            "labels": data[p]["labels"],
+            "image_keys": data[p]["image_keys"],
+            "source_ids": data[p]["source_ids"],
+        }
+        for p, x in logits.items()
+    }
     torch.save(out, os.path.join(args.output_path, "probs.pt.tmp"))
     os.replace(os.path.join(args.output_path, "probs.pt.tmp"), os.path.join(args.output_path, "probs.pt"))
     print(json.dumps(report, indent=2))

@@ -12,7 +12,8 @@ slurm/ila.sh run each stage between `begin` and `finish`:
     python -m protossl_rad.tools.stage_runs begin <stage dir> <module> <its options, without the output option>
 
 prints "skip <latest's dir>" when latest's run.json has the same options, every input still has the recorded
-sha256 (inputs: the weights or embeddings file, the data manifest's provenance.json), and the code is the same: the
+sha256 (inputs: the weights or embeddings file, the data manifest's provenance.json; select-checkpoint: every
+candidate's export and probe files), and the code is the same: the
 git objects of CODE_PATHS at PROTOSSL_RAD_COMMIT, so a change to the package or its locked dependencies runs the
 stage again, one to docs/, experiments/ or slurm/ doesn't. Otherwise makes the next version, v<N+1>-<job id>, and
 prints "run <its dir>": the options changed, an input did (e.g. an earlier stage ran again; its outputs are read
@@ -37,7 +38,7 @@ from pathlib import Path
 from protossl_rad import trainer
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr._data_manifest import PROVENANCE_FILE
-from protossl_rad.tools import probe_embeddings
+from protossl_rad.tools import probe_embeddings, select_checkpoint
 
 RECORD = "run.json"
 PENDING = ".run.json.pending"
@@ -46,11 +47,13 @@ LATEST = "latest"
 MODULES = {
     "protossl_rad.trainer": (trainer.parse_args, "output_dir"),
     "protossl_rad.tools.probe_embeddings": (probe_embeddings.parse_args, "output_path"),
+    "protossl_rad.tools.select_checkpoint": (select_checkpoint.parse_args, "output_path"),
 }
-# each module's inputs: option -> what to hash
+# each module's inputs: option -> what to hash, or a function of the parsed options -> input name -> file to hash
 INPUTS = {
     "protossl_rad.trainer": {"pretrained_weights": "file", "data_manifest": "data_manifest"},
     "protossl_rad.tools.probe_embeddings": {"prototype_embeddings": "file"},
+    "protossl_rad.tools.select_checkpoint": select_checkpoint.input_files,
 }
 VERSION = re.compile(r"^v(\d+)-(.+)$")
 # what a stage of this repo computes depends on: the package and its locked dependencies
@@ -80,8 +83,11 @@ def data_manifest_input(root: str) -> dict:
 
 
 def input_records(module: str, options: dict) -> dict:
+    spec = INPUTS[module]
+    if callable(spec):
+        return {name: file_input(path) for name, path in spec(options).items()}
     make = {"file": file_input, "data_manifest": data_manifest_input}
-    return {name: make[kind](options[name]) for name, kind in INPUTS[module].items()}
+    return {name: make[kind](options[name]) for name, kind in spec.items()}
 
 
 def code_fingerprint(repo: Path, commit: str, paths: tuple[str, ...]) -> dict:
