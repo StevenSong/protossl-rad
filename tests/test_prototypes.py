@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from protossl_rad.prototypes import PrototypeBank, check_feasible, greedy_match, neighbor_table, subtract_cls
+from protossl_rad.prototypes._greedy import _fused_greedy_steps, _select
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -395,3 +396,107 @@ def test_bank_passes_tie_tolerance():
     assert bank(tokens, (3, 6)).activations.item() == pytest.approx(1.0, abs=1e-5)
     bank.tie_tolerance = None
     assert bank(tokens, (3, 6)).activations.item() < 0.9
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# fused (Triton) greedy steps: the same matches as the unfused steps, ties included
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def needs_fused(test):
+    # the GPU suite: plain pytest deselects these (addopts), run them on a GPU node with pytest -m gpu
+    skip = pytest.mark.skipif(
+        _fused_greedy_steps is None or not torch.cuda.is_available(), reason="fused greedy matching needs CUDA and Triton"
+    )
+    return pytest.mark.gpu(skip(test))
+
+
+def tied_sims(b, n, p, k, dtype, seed, levels=None):
+    # random similarities; with levels, rounded to that many values in [-1, 1] so most steps have exact ties
+    g = torch.Generator().manual_seed(seed)
+    sims = torch.rand(b, n, p, k, generator=g) * 2 - 1
+    if levels is not None:
+        sims = torch.round((sims + 1) / 2 * (levels - 1)) / (levels - 1) * 2 - 1
+    return sims.to(dtype).cuda()
+
+
+@needs_fused
+@pytest.mark.parametrize(
+    "h,w,k,radius",
+    [(37, 37, 4, 1), (14, 14, 4, 1), (5, 7, 4, 1), (2, 2, 4, 1), (6, 6, 9, 2), (4, 4, 1, 1), (5, 5, 3, 1)],
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize("levels", [None, 5])
+@pytest.mark.parametrize("anchored", [False, True])
+def test_fused_select_matches_unfused(h, w, k, radius, dtype, levels, anchored):
+    b, p = 3, 70  # 70: a partial last block of prototypes
+    sims = tied_sims(b, h * w, p, k, dtype, seed=h * w * k + radius, levels=levels)
+    neighbors, valid = neighbor_table(h, w, radius, sims.device)
+    if anchored:
+        g = torch.Generator().manual_seed(1)
+        rows = torch.randint(0, b, (50,), generator=g).cuda()
+        anchors = torch.randint(0, h * w, (50,), generator=g).cuda()
+    else:
+        rows, anchors = torch.arange(b).cuda(), None
+    ref = _select(sims, rows, anchors, neighbors, valid, fused=False)
+    out = _select(sims, rows, anchors, neighbors, valid, fused=True)
+    assert torch.equal(out[0], ref[0])
+    assert torch.equal(out[1], ref[1])
+
+
+@needs_fused
+def test_fused_select_with_all_prototypes_and_many_queries():
+    # the training shape class: a 37x37 grid, iBOT-sized anchored query counts, one chunk of 256 prototypes
+    h = w = 37
+    sims = tied_sims(8, h * w, 256, 4, torch.float16, seed=3)
+    neighbors, valid = neighbor_table(h, w, 1, sims.device)
+    g = torch.Generator().manual_seed(2)
+    rows = torch.randint(0, 8, (3000,), generator=g).cuda()
+    anchors = torch.randint(0, h * w, (3000,), generator=g).cuda()
+    for a in (None, anchors):
+        r = torch.arange(8).cuda() if a is None else rows
+        ref = _select(sims, r, a, neighbors, valid, fused=False)
+        out = _select(sims, r, a, neighbors, valid, fused=True)
+        assert torch.equal(out[0], ref[0]) and torch.equal(out[1], ref[1])
+
+
+@needs_fused
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_greedy_match_on_cuda_matches_cpu(dtype):
+    # end to end with gradients: CUDA (fused steps) against CPU (unfused), image-level and anchored with a grad mask
+    h, w = 6, 7
+    tokens, protos = random_inputs(3, h, w, 11, 4, 16, seed=4)
+    rows, anchors = torch.tensor([0, 1, 2, 2, 0]), torch.tensor([0, 8, 41, 20, 6])
+    grad_mask = torch.rand(3, h * w, generator=torch.Generator().manual_seed(0)) < 0.5
+    results = []
+    for device in ("cpu", "cuda"):
+        t = tokens.to(device, dtype, copy=True).requires_grad_()
+        p = protos.to(device, dtype, copy=True).requires_grad_()
+        image = greedy_match(t, p, (h, w), radius=1, chunk_size=4)
+        patch = greedy_match(
+            t, p, (h, w), radius=1, rows=rows.to(device), anchors=anchors.to(device),
+            grad_mask=grad_mask.to(device), chunk_size=4,
+        )
+        (image.activations.float().square().sum() + patch.activations.float().sum()).backward()
+        results.append([x.cpu() for x in (image.patches, patch.patches, image.similarities, patch.similarities,
+                                          t.grad, p.grad)])
+    cpu, cuda = results
+    assert torch.equal(cpu[0], cuda[0]) and torch.equal(cpu[1], cuda[1])
+    tol = dict(atol=1e-5, rtol=1e-5) if dtype == torch.float32 else dict(atol=2e-3, rtol=2e-3)
+    for a, b in zip(cpu[2:], cuda[2:]):
+        torch.testing.assert_close(a, b, **tol)
+
+
+def test_fused_select_refuses_cpu():
+    sims = torch.rand(1, 9, 2, 4)
+    neighbors, valid = neighbor_table(3, 3, 1, sims.device)
+    with pytest.raises(ValueError, match="fused"):
+        _select(sims, torch.arange(1), None, neighbors, valid, fused=True)
+
+
+@needs_fused
+def test_fused_select_refuses_tie_tolerance():
+    sims = torch.rand(1, 9, 2, 4).cuda()
+    neighbors, valid = neighbor_table(3, 3, 1, sims.device)
+    with pytest.raises(ValueError, match="fused"):
+        _select(sims, torch.arange(1).cuda(), None, neighbors, valid, tie_tolerance=1e-4, fused=True)

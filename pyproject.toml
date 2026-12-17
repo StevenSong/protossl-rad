@@ -50,3 +50,6 @@ include = ["protossl_rad*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests marked gpu need CUDA: deselected by default, run them on a GPU node with `pytest -m gpu` (the last -m wins)
+markers = ["gpu: needs a CUDA GPU, run with pytest -m gpu"]
+addopts = "-m 'not gpu'"

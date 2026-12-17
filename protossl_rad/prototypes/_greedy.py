@@ -3,6 +3,11 @@ from typing import NamedTuple
 
 import torch
 
+try:
+    from ._greedy_triton import greedy_steps as _fused_greedy_steps
+except ImportError:  # no Triton (CPU-only install): the unfused steps
+    _fused_greedy_steps = None
+
 
 class GreedyMatch(NamedTuple):
     # all indexed by subprototype id (not selection order), Q = number of queries (images or anchored patches)
@@ -57,6 +62,7 @@ def _select(
     neighbors: torch.Tensor,
     neighbors_valid: torch.Tensor,
     tie_tolerance: float | None = None,
+    fused: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     ProtoViT greedy matching. sims (B, N, P, K); each query q matches every prototype on image rows[q].
@@ -65,10 +71,16 @@ def _select(
     around the last selected patch. returns (Q, P, K) patch and subprototype indices in selection order.
     tie_tolerance: each step takes the lowest-numbered subprototype whose best similarity is within this of the
     step's best, on its best patch (None: ProtoViT's exact argmax)
+    fused: the steps after the first in one Triton kernel (_greedy_triton, same result). None: when it can, i.e. on
+    CUDA with Triton installed and without a tie tolerance
     """
     n_queries = rows.shape[0]
     _, _, n_protos, n_sub = sims.shape
     proto_idx = torch.arange(n_protos, device=sims.device)
+    can_fuse = _fused_greedy_steps is not None and sims.is_cuda and tie_tolerance is None
+    if fused and not can_fuse:
+        raise ValueError("fused greedy matching needs CUDA, Triton and no tie tolerance")
+    fused = can_fuse if fused is None else fused
 
     if anchors is None:
         # one query per image (rows is arange). best patch per subprototype, then best subprototype (same order as
@@ -76,6 +88,10 @@ def _select(
         best_per_sub, best_patch_per_sub = sims.max(dim=1)  # (Q, P, K)
         sub = _pick_subprototype(best_per_sub, tie_tolerance)  # (Q, P)
         patch = best_patch_per_sub.gather(-1, sub[..., None]).squeeze(-1)
+        if fused:
+            return _fused_greedy_steps(sims, rows, None, patch, sub, neighbors, neighbors_valid)
+    elif fused:
+        return _fused_greedy_steps(sims, rows, anchors, None, None, neighbors, neighbors_valid)
     else:
         sub = _pick_subprototype(sims[rows, anchors], tie_tolerance)  # (Q, P)
         patch = anchors[:, None].expand(n_queries, n_protos)
@@ -154,10 +170,11 @@ def greedy_match(
         patch_idx, sub_idx = _select(sims.detach(), rows, anchors, neighbors, neighbors_valid, tie_tolerance)
 
         # reorder by subprototype id, then gather only the matched similarities with grad so backward never needs
-        # the full similarity tensor
-        order = sub_idx.argsort(dim=-1)
-        patch_idx = patch_idx.gather(-1, order)
-        sub_idx = sub_idx.gather(-1, order)
+        # the full similarity tensor. each subprototype is selected once (sub_idx is a permutation of 0..K-1), so
+        # scattering puts each patch at its subprototype (as argsort + gather, far faster on a K this short). zeros,
+        # not empty: if NaN similarities ever break the permutation, an unwritten index stays in range
+        patch_idx = torch.zeros_like(patch_idx).scatter_(-1, sub_idx, patch_idx)
+        sub_idx = torch.arange(n_sub, device=tokens.device).expand_as(sub_idx)
         proto_idx = torch.arange(n_chunk, device=tokens.device)[None, :, None]
         matched = sims[rows[:, None, None], patch_idx, proto_idx, sub_idx]  # (Q, chunk, K)
         if grad_mask is not None:
