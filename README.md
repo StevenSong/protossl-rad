@@ -74,8 +74,9 @@ no fine-tuning:
    (see the note below).
 3. compute-embeddings: the projected prototypes' activations on train / val / test.
 4. `python -m protossl_rad.tools.probe_embeddings`: a logistic regression probe (ProtoSSL's fixed C = 5e-4), scored
-   on val and test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals. Nothing is tuned on
-   val; checkpoint selection reads it (`probs.pt` keeps each part's logits and patients).
+   on test. AUROC and AUPRC per label and macro, with patient-bootstrap 95% intervals. With `--part val` it scores val
+   only, for checkpoint selection (`slurm/ila.sh --probe-val`, stage linear-probe-val); nothing is tuned on val.
+   `probs.pt` keeps the scored part's logits and patients.
 
 `slurm/ila.sh` chains them in one 1-GPU job, each a stage run, the probe's (`report.json`, `probs.pt`) named
 linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; `google-four-findings-transfer.sh`,
@@ -89,8 +90,9 @@ linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; 
 
 The MCRN models' released checkpoint is picked on downstream validation AUROC, as RAD-DINO did, by one rule fixed in
 advance for both arms (`protossl_rad.tools.select_checkpoint`). The candidates are every 2 epochs (25). Each is read
-out by frozen transfer to the overlap label sets of brax-v2, vindr-v3 and padchest-v3, on the full train splits:
-pila for ProtoSSL MCRN, and SupProto's own upstream push (1 GPU each) then rila for SupProto MCRN. The criterion labels
+out by frozen transfer to the overlap label sets of brax-v2, vindr-v3 and padchest-v3, on the full train splits, with
+the probe on val only: pila for ProtoSSL MCRN, and SupProto's own upstream push (1 GPU each) then rila for SupProto
+MCRN. The criterion labels
 are those with >= 20 val positives. The score is the mean over the three label sets of each one's macro val AUROC,
 smoothed over a 3-checkpoint window. The final checkpoint is kept unless the paired patient-bootstrap 95% lower bound
 of (smoothed argmax - final) is > 0 (1,000 draws shared by all candidates). The stage run

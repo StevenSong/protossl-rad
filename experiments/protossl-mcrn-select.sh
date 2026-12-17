@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # ProtoSSL MCRN's checkpoint selection, seed 0, the same rule as experiments/supproto-mcrn-select.sh: 25 candidates,
-# every 2 epochs (ep02 ... ep50; ProtoSSL MCRN's teacher checkpoints at iteration epochs x 1,885 - 1), each read out by
-# frozen transfer (protossl-mcrn-ep<NN>-pila: slurm/ila.sh, learn-prototype-assignments 14 per label ->
-# project-prototypes-supervised -> compute-embeddings -> linear-probe, one 1-GPU job per candidate and label set, full
-# train split) on the criterion label sets: the overlap label sets of brax-v2, vindr-v3 and padchest-v3 (labels
-# SupProto MCRN is trained on; non-overlap is never used for selection). Then select-checkpoint
-# (protossl_rad.tools.select_checkpoint, defaults: criterion labels >= 20 val positives, a 3-checkpoint window, 1,000
-# paired patient-bootstrap draws) as the stage run pretrain/protossl-mcrn/select-checkpoint, whose protossl_export.pth
-# the reported runs read, and verify_runs over every output. ep02 ... ep48 are dinov2-protossl's trajectory exports
-# of job 33107 (TRAJECTORY), ep50 its stage run v1-33107's export. Every stage is a stage run, skipped if its latest
-# run has the same options, inputs and code.
+# every 2 epochs (ep02 ... ep50; ProtoSSL MCRN's teacher checkpoints at iteration epochs x 1,885 - 1), each read out
+# by frozen transfer (protossl-mcrn-ep<NN>-pila: slurm/ila.sh, learn-prototype-assignments 14 per label ->
+# project-prototypes-supervised -> compute-embeddings -> linear-probe-val (the probe on val only; test is for the
+# chosen checkpoint's reported runs), one 1-GPU job per candidate and label set, full train split) on the criterion
+# label sets: the overlap label sets of brax-v2, vindr-v3 and padchest-v3 (labels SupProto MCRN is trained on;
+# non-overlap is never used for selection). Then select-checkpoint (protossl_rad.tools.select_checkpoint, defaults:
+# criterion labels >= 20 val positives, a 3-checkpoint window, 1,000 paired patient-bootstrap draws) as the stage run
+# pretrain/protossl-mcrn/select-checkpoint, whose protossl_export.pth the reported runs read, and verify_runs over
+# every output. ep02 ... ep48 are dinov2-protossl's trajectory exports of job 33107 (TRAJECTORY), ep50 its stage run
+# v1-33107's export. Every stage is a stage run, skipped if its latest run has the same options, inputs and code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,7 +20,7 @@ SEED=0
 MCRN=$DINO_SHARED/runs/seed$SEED/pretrain/protossl-mcrn
 TRAJECTORY=$MCRN/trajectory-exports/v1-33107
 FINAL=$MCRN/learn-prototypes/v1-33107/protossl_export.pth
-STAGES="learn-prototype-assignments project-prototypes-supervised compute-embeddings linear-probe"
+STAGES="learn-prototype-assignments project-prototypes-supervised compute-embeddings linear-probe-val"
 # label set (= run dir name), its manifest, the manifest's dataset, its root
 LABEL_SETS="brax-overlap brax-v2 brax /opt/gpudata/cxr/brax
 vindr-overlap vindr-v3 vindr-cxr /opt/gpudata/cxr/vindr-cxr
@@ -42,11 +42,11 @@ for e in $(seq -f %02g 2 2 50); do
   candidates+=" --candidate ep$e $weights"
   while read -r labels manifest dataset root; do
     data="--data-manifest $SHARED/data-manifests/$manifest --labels $labels --dataset $dataset $root"
-    a=$(s --gres=gpu:1 -- slurm/ila.sh $labels/$exp $SEED $weights $data)
+    a=$(s --gres=gpu:1 -- slurm/ila.sh --probe-val $labels/$exp $SEED $weights $data)
     ids+=" $labels/$exp $a"
     dep+=":$a"
     runs=$SHARED/runs/seed$SEED/$labels/$exp
-    candidates+=" $runs/linear-probe/latest"
+    candidates+=" $runs/linear-probe-val/latest"
     for stage in $STAGES; do latest+=" $runs/$stage/latest"; done
   done <<<"$LABEL_SETS"
 done

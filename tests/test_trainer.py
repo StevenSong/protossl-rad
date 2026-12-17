@@ -258,11 +258,30 @@ def test_ila_stages_end_to_end(tmp_path, toy_downstream):
     )
     with open(tmp_path / "probe" / "report.json") as f:
         report = json.load(f)
-    assert set(report["parts"]) == {"val", "test"} and report["n_images"] == {"train": 16, "val": 8, "test": 10}
+    assert set(report["parts"]) == {"test"} and report["part"] == "test"  # test by default
+    assert report["n_images"] == {"train": 16, "test": 10}
     assert report["embeddings_meta"]["pretrained_weights_sha256"] == projected[1]
     probs = torch.load(tmp_path / "probe" / "probs.pt", weights_only=True)
-    assert probs["test"]["probs"].shape == (10, 3) and len(probs["test"]["image_keys"]) == 10
-    assert probs["val"]["source_ids"].tolist() == embeddings["val"]["source_ids"].tolist()
+    assert set(probs) == {"test"} and probs["test"]["probs"].shape == (10, 3)
+    assert len(probs["test"]["image_keys"]) == 10
+    # val only with --part val, a run of its own
+    probe_embeddings.main(
+        [
+            "--prototype-embeddings",
+            str(tmp_path / "embed" / "embeddings.pt"),
+            "--output-path",
+            str(tmp_path / "probe-val"),
+            "--n-boot",
+            "20",
+            "--part",
+            "val",
+        ]
+    )
+    with open(tmp_path / "probe-val" / "report.json") as f:
+        report = json.load(f)
+    assert set(report["parts"]) == {"val"} and report["n_images"] == {"train": 16, "val": 8}
+    probs = torch.load(tmp_path / "probe-val" / "probs.pt", weights_only=True)
+    assert set(probs) == {"val"} and probs["val"]["source_ids"].tolist() == embeddings["val"]["source_ids"].tolist()
     torch.testing.assert_close(probs["val"]["probs"], torch.sigmoid(probs["val"]["logits"]))
 
 

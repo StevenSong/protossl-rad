@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Frozen transfer of a pretrained bank to a downstream dataset, ProtoSSL's ila experiments in one job on 1 GPU:
 # learn-prototype-assignments -> project-prototypes-supervised -> compute-embeddings (protossl_rad.trainer), then
-# linear-probe (protossl_rad.tools.probe_embeddings). As in ProtoSSL, the GPU only runs the forward passes (activations
-# on the training images, the projection's search, the embeddings); the assignment and the probe run on the CPU. Run it
-# through slurm/submit.sh:
+# linear-probe (protossl_rad.tools.probe_embeddings, scored on test). As in ProtoSSL, the GPU only runs the forward
+# passes (activations on the training images, the projection's search, the embeddings); the assignment and the probe
+# run on the CPU. Run it through slurm/submit.sh:
 #
-#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <export> \
+#   slurm/submit.sh --gres=gpu:1 -- slurm/ila.sh [--fine-tune] [--probe-val] <dataset>/<experiment> <seed> <export> \
 #     --data-manifest <downstream data manifest> --labels <label set> --dataset <downstream dataset> <its root> \
 #     [other trainer options, e.g. --train-subset 256, --n-prototypes-per-label 14]
 #
 # --fine-tune then runs ProtoSSL's <experiment>-ft as well, from the assigned export: learn-prototypes-supervised
 # (downstream: backbone and bank fine-tuned until validation stops improving) -> project-prototypes-supervised ->
-# compute-embeddings -> linear-probe, in <dataset>/<experiment>-ft/, with the same trainer options.
+# compute-embeddings -> linear-probe, in <dataset>/<experiment>-ft/, with the same trainer options. --probe-val scores
+# the probe on val instead (checkpoint selection, protossl_rad.tools.select_checkpoint), as the stage linear-probe-val,
+# so it never replaces a test probe's latest; the stages before it are the same either way.
 # <experiment> as ProtoSSL's, e.g. protossl-mcr-pila (from a ProtoSSL MCR export), supproto-mcr-rila (from a projected
 # SupProto MCR export); <dataset> the downstream data, a training subset as a suffix (brax-256). <seed> is every
 # stage's --seed and the probe's --random-seed. Each stage is a stage run (protossl_rad.tools.stage_runs) in
@@ -23,10 +25,13 @@ set -euo pipefail
 
 [[ -n ${SLURM_JOB_ID:-} && -n ${PROTOSSL_RAD_COMMIT:-} ]] ||
   { echo "run through slurm/submit.sh (needs a Slurm job and slurm/job.sh's env)" >&2; exit 1; }
-usage="usage: slurm/ila.sh [--fine-tune] <dataset>/<experiment> <seed> <export> <trainer options, without
-  --pipeline-stage, --output-dir, --pretrained-weights and --seed>"
-fine_tune=
-[[ ${1:-} == --fine-tune ]] && { fine_tune=1; shift; }
+usage="usage: slurm/ila.sh [--fine-tune] [--probe-val] <dataset>/<experiment> <seed> <export> <trainer options,
+  without --pipeline-stage, --output-dir, --pretrained-weights and --seed>"
+fine_tune= probe=(linear-probe)
+while [[ ${1:-} == --fine-tune || ${1:-} == --probe-val ]]; do
+  [[ $1 == --fine-tune ]] && fine_tune=1 || probe=(linear-probe-val --part val)
+  shift
+done
 (($# >= 3)) || { echo "$usage" >&2; exit 1; }
 run=$1 seed=$2 weights=$3
 shift 3
@@ -95,8 +100,8 @@ evaluate() { # source stage, trainer options: the bank of its latest export proj
     --pretrained-weights "$runs/$source/latest/protossl_export.pth" "$@"
   run_stage compute-embeddings "${trainer[@]}" --pipeline-stage compute-embeddings \
     --pretrained-weights "$runs/project-prototypes-supervised/latest/protossl_export.pth" "$@"
-  run_stage linear-probe protossl_rad.tools.probe_embeddings --output-path \
-    --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed"
+  run_stage "${probe[0]}" protossl_rad.tools.probe_embeddings --output-path \
+    --prototype-embeddings "$runs/compute-embeddings/latest/embeddings.pt" --random-seed "$seed" "${probe[@]:1}"
 }
 run_stage learn-prototype-assignments "${trainer[@]}" --pipeline-stage learn-prototype-assignments \
   --pretrained-weights "$weights" "$@"

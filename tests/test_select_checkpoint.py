@@ -36,6 +36,7 @@ def write_candidate(root, name: str, strengths: dict, label_sets=("x-overlap", "
         d.mkdir()
         per_label = auroc(logits, y)
         report = {
+            "part": "val",
             "label_names": LABELS,
             "C": 5e-4,
             "embeddings_meta": {
@@ -48,7 +49,7 @@ def write_candidate(root, name: str, strengths: dict, label_sets=("x-overlap", "
                 "source_meta": {"pretrained_weights_sha256": file_sha256(export)},
                 **meta,
             },
-            "parts": {"val": {"auroc": dict(zip(LABELS, per_label.tolist()))}, "test": {}},
+            "parts": {"val": {"auroc": dict(zip(LABELS, per_label.tolist()))}},
         }
         (d / "report.json").write_text(json.dumps(report))
         val = {
@@ -123,6 +124,11 @@ def test_checks(tmp_path):
     torch.save(probs, f"{e[2]}/probs.pt")
     with pytest.raises(ValueError, match="doesn't match report.json"):
         run(tmp_path, [a, e])
+    f = write_candidate(tmp_path, "f", {"x-overlap": 1, "y-overlap": 1})
+    report = json.loads((tmp_path / "f" / "x-overlap" / "report.json").read_text())
+    (tmp_path / "f" / "x-overlap" / "report.json").write_text(json.dumps({**report, "part": "test"}))
+    with pytest.raises(ValueError, match="isn't a val probe"):
+        run(tmp_path, [a, f])
     with pytest.raises(SystemExit):
         sc.parse_args(["--output-path", "o", "--candidate", "a", "e", "p", "--window", "2"])
 

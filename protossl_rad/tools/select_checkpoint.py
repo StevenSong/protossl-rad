@@ -1,7 +1,7 @@
 """Pick a pretrained model's released checkpoint on downstream validation AUROC, as RAD-DINO did, by a rule fixed in
 advance, the same for every arm. Each candidate checkpoint (in training order, the last = the final one) comes with
-its frozen-transfer linear-probe stage runs (protossl_rad.tools.probe_embeddings), one per criterion label set, each
-on the full training split:
+its frozen-transfer val probes (protossl_rad.tools.probe_embeddings --part val: slurm/ila.sh --probe-val's stage
+linear-probe-val), one per criterion label set, each on the full training split:
 
 1. criterion labels: per label set, the labels with >= --min-val-positives val positives
 2. score: the plain mean over the label sets of each one's macro val AUROC over its criterion labels
@@ -12,7 +12,7 @@ on the full training split:
    draw (the final is a candidate, so that would be degenerate)
 
     python -m protossl_rad.tools.select_checkpoint --output-path <empty dir> \\
-        --candidate <name> <export> <probe run dir>... (repeated, in training order)
+        --candidate <name> <export> <val probe run dir>... (repeated, in training order)
 
 Each probe run dir holds report.json and probs.pt; a candidate's probes must descend from its export (its sha256 is in
 the probe's embeddings provenance), and every candidate's probes of a label set must share the val images, patients and
@@ -45,7 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         required=True,
         metavar="NAME EXPORT PROBE_DIR",
-        help="a candidate: its name, full path to its export, full paths to its linear-probe run dirs (one per "
+        help="a candidate: its name, full path to its export, full paths to its val probe run dirs (one per "
         "criterion label set); repeated, in training order, the final checkpoint last",
     )
     parser.add_argument("--output-path", required=True, help="directory, must not exist or be empty")
@@ -102,8 +102,8 @@ def read_probe(path: str) -> dict:
         report = json.load(f)
     probs = torch.load(files["probs.pt"], map_location="cpu", weights_only=True)
     meta = report["embeddings_meta"]
-    if PART not in probs or PART not in report["parts"]:
-        raise ValueError(f"{path} has no {PART} part: a probe from before val was scored")
+    if report.get("part") != PART or PART not in probs:
+        raise ValueError(f"{path} isn't a {PART} probe (probe_embeddings --part {PART}, stage linear-probe-val)")
     if meta.get("train_subset") is not None or meta.get("label_subset") is not None:
         raise ValueError(f"{path} was fit on a training or label subset, not the full training split")
     return {

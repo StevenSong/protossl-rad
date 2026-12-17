@@ -272,15 +272,19 @@ def test_probe_fixed_c_and_bootstrap():
     ids = {p: torch.arange(len(v)) // 2 for p, v in y.items()}
     report, logits = probe(x, y, ids, ["a", "b"], n_boot=50)
     assert report["C"] == PROBE_C
-    assert set(report["parts"]) == {"val", "test"} and logits["test"].shape == (40, 2)
+    assert set(report["parts"]) == set(logits) == {"test"} and logits["test"].shape == (40, 2)  # test by default
     r = report["parts"]["test"]
     assert r["macro_auroc"] > 0.9
     assert r["macro_auroc_ci"][0] <= r["macro_auroc"] <= r["macro_auroc_ci"][1] + 1e-9
     assert set(r["auprc_ci"]) == {"a", "b"}
-    # each part's bootstrap is its own: without val, test's intervals are unchanged
-    del x["val"], y["val"], ids["val"]
+    # val only when asked for, then only val
+    val, val_logits = probe(x, y, ids, ["a", "b"], part="val", n_boot=50)
+    assert set(val["parts"]) == set(val_logits) == {"val"} and val_logits["val"].shape == (20, 2)
+    with pytest.raises(ValueError, match="part to score"):
+        probe(x, y, ids, ["a", "b"], part="train")
+    del x["val"], y["val"], ids["val"]  # a test probe doesn't need val
     alone, _ = probe(x, y, ids, ["a", "b"], n_boot=50)
-    assert alone["parts"]["test"] == r and set(alone["parts"]) == {"test"}
+    assert alone["parts"]["test"] == r
     report, _ = probe(x, y, ids, ["a", "b"], n_boot=0)
     assert "macro_auroc_ci" not in report["parts"]["test"]
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SupProto MCRN's checkpoint selection, seed 0, the same rule as experiments/protossl-mcrn-select.sh: 25 candidates,
 # every 2 epochs (ep02 ... ep50), each SupProto's own upstream push (project-prototypes-supervised on mcrn-v1's
-# training images, 1 GPU, as stage run pretrain/supproto-mcrn-ep<NN>; ep50's is experiments/supproto-mcrn.sh's, also on
-# 1 GPU) read out by frozen transfer (supproto-mcrn-ep<NN>-rila: slurm/ila.sh, learn-prototype-assignments 14 per label
-# -> project-prototypes-supervised -> compute-embeddings -> linear-probe, one 1-GPU job per candidate and label set,
-# full train split) on the criterion label sets: the overlap label sets of brax-v2, vindr-v3 and padchest-v3
-# (non-overlap is never used for selection). Then select-checkpoint (protossl_rad.tools.select_checkpoint, defaults:
-# criterion labels >= 20 val positives, a 3-checkpoint window, 1,000 paired patient-bootstrap draws) as the stage run
+# training images, 1 GPU, as stage run pretrain/supproto-mcrn-ep<NN>; ep50's is experiments/supproto-mcrn.sh's, also
+# on 1 GPU) read out by frozen transfer (supproto-mcrn-ep<NN>-rila: slurm/ila.sh, learn-prototype-assignments 14 per
+# label -> project-prototypes-supervised -> compute-embeddings -> linear-probe-val (the probe on val only; test is for
+# the chosen checkpoint's reported runs), one 1-GPU job per candidate and label set, full train split) on the
+# criterion label sets: the overlap label sets of brax-v2, vindr-v3 and padchest-v3 (non-overlap is never used for
+# selection). Then select-checkpoint (protossl_rad.tools.select_checkpoint, defaults: criterion labels >= 20 val
+# positives, a 3-checkpoint window, 1,000 paired patient-bootstrap draws) as the stage run
 # pretrain/supproto-mcrn/select-checkpoint, whose protossl_export.pth the reported runs read, and verify_runs over
 # every output. Needs experiments/supproto-mcrn.sh's learn stage (its epoch exports) and projection. Every stage is a
 # stage run, skipped if its latest run has the same options, inputs and code. Check each push's source_reproduced in
@@ -23,7 +24,7 @@ FINAL=$RUNS/pretrain/supproto-mcrn/project-prototypes-supervised/latest/protossl
 MCRN="--data-manifest $SHARED/data-manifests/mcrn-v1 --labels intersection10
   --dataset chexpertplus /opt/gpudata/cxr/chexpertplus --dataset mimic-cxr /opt/gpudata/cxr/mimic-cxr
   --dataset rexgradient /opt/gpudata/cxr/rexgradient --dataset chestx-ray14 /opt/gpudata/cxr/chestx-ray14"
-STAGES="learn-prototype-assignments project-prototypes-supervised compute-embeddings linear-probe"
+STAGES="learn-prototype-assignments project-prototypes-supervised compute-embeddings linear-probe-val"
 # label set (= run dir name), its manifest, the manifest's dataset, its root
 LABEL_SETS="brax-overlap brax-v2 brax /opt/gpudata/cxr/brax
 vindr-overlap vindr-v3 vindr-cxr /opt/gpudata/cxr/vindr-cxr
@@ -54,10 +55,10 @@ for e in $(seq -f %02g 2 2 50); do
   candidates+=" --candidate ep$e $weights"
   while read -r labels manifest dataset root; do
     data="--data-manifest $SHARED/data-manifests/$manifest --labels $labels --dataset $dataset $root"
-    a=$(s $after --gres=gpu:1 -- slurm/ila.sh $labels/$exp $SEED $weights $data)
+    a=$(s $after --gres=gpu:1 -- slurm/ila.sh --probe-val $labels/$exp $SEED $weights $data)
     ids+=" $labels/$exp $a"
     dep+=":$a"
-    candidates+=" $RUNS/$labels/$exp/linear-probe/latest"
+    candidates+=" $RUNS/$labels/$exp/linear-probe-val/latest"
     for stage in $STAGES; do latest+=" $RUNS/$labels/$exp/$stage/latest"; done
   done <<<"$LABEL_SETS"
 done
