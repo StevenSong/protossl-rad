@@ -78,7 +78,7 @@ label sets of one manifest.
 |---|---|---|---|
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `pretrain-nih` | pretrain | `pretrain`'s images plus every frontal ChestX-ray14 image with short edge ≥ 518 px, all in train | `intersection10`: the 10 CheXbert labels ChestX-ray14's own labels cover; LaB-RAG's export for the three, ChestX-ray14's `Finding Labels` mapped onto them |
-| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `chexpert14`: the release spreadsheet's labels |
+| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`: the release spreadsheet's labels |
 | `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
 | `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val; nested training subsets | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
@@ -186,11 +186,32 @@ BRAX has no official split. As in ProtoSSL's ECG datasets without one, patients 
 stratifier. The classes are the labels (raw 1 = positive), 20-year age bins and sex, each the maximum over the
 patient's kept images. Val and test keep all of a patient's kept images. Every label has a positive in every split.
 The training subsets are ProtoSSL's: one positive per label is held out and added to every subset, and the rest are
-subsampled by age bin × sex, nested from 8192 down to 256. The labels are the release's CheXpert-labeller labels per
-image, and are encoded as upstream's (uncertain → 0).
+subsampled by age bin × sex, nested from 8192 down to 256. The split and the subsets stratify on all 14 spreadsheet
+labels. The labels are the release's CheXpert-labeller labels per image, and are encoded as upstream's
+(uncertain → 0).
+
+The label sets split the labels with ≥ 10 test positives (VinDr's floor) by whether they are intersection10 labels,
+the labels SupProto MCRN is trained on (see [Downstream overlap](#downstream-overlap-against-intersection10)):
+
+- `brax-overlap` (9): intersection10 without Edema (4 test positives).
+- `brax-non-overlap` (3): Enlarged Cardiomediastinum (exactly 10 test positives, 12 in train), Fracture, Support
+  Devices.
+
+No Finding is in neither. brax-v1 has a single label set instead, `chexpert14` (all 14 labels), with the same images,
+split and subsets.
 
 Counts: 9,574 / 1,959 / 7,775 images (7,565 / 1,498 / 6,050 patients). `provenance.json`'s `counts` has the positives
 and raw uncertain labels per label and split.
+
+### Downstream overlap against intersection10
+
+The downstream label sets of brax-v2, vindr-v3 and padchest-v3 are for the MCRN models. A label is overlap when it
+maps to an intersection10 label, the labels SupProto MCRN is trained on, by the CheXpert labeller's mention phrases
+(the same mapping as intersection10's own NIH labels; one semantic match, PadChest's calcified granuloma). The rules
+record the mapping (`overlap_mapping`), and the build checks that each target is an intersection10 label. No Finding /
+normal isn't a finding and is in neither set. Each dataset keeps its own label names, and labels are not merged
+within a dataset. The split and the subsets still stratify on the older manifests' classes, so these manifests'
+`data.csv` is byte-identical to brax-v1's, vindr-v2's and padchest-v2's.
 
 ### google-four-findings
 
@@ -224,22 +245,26 @@ consensus of 5. A training image is positive for a label when at least 2 of its 
 The DICOMs keep no patient id, study or view tag, so each image is its own patient and study, and every image is
 frontal by the release's data filtering ("only valid PA-view CXRs of adults were retained"). Age and sex are missing
 for many images, so the split stratifies on the labels only. The test split is the official test set. The official
-training images are split 90 / 10 into train and val by ProtoSSL's stratifier, on the majority positives of both
-label sets' labels. The training subsets hold out one positive per label of both label sets, as BRAX's, and draw the
-rest without strata (no age or sex), nested from 8192 down to 256.
+training images are split 90 / 10 into train and val by ProtoSSL's stratifier, on the majority positives of the
+split classes (`STRATIFY_LABELS`, the 19 labels of vindr-v2's two label sets, No finding included). The training
+subsets hold out one positive per split class, as BRAX's, and draw the rest without strata (no age or sex), nested
+from 8192 down to 256.
 
-The label sets keep VinDr's own label names and split them by whether the pretraining labels cover them:
+The label sets keep VinDr's own label names and split them by whether they map to an intersection10 label (see
+[Downstream overlap](#downstream-overlap-against-intersection10)):
 
-- `vindr-overlap` (15): the labels the CheXpert labeller's mention phrases cover, which CheXbert imitates. The rules
-  record which CheXpert label each maps to: No finding, Cardiomegaly, Pneumonia, ILD (Lung Opacity), Pulmonary
-  fibrosis (Pleural Other), Nodule/Mass and Lung tumor (Lung Lesion), Pleural thickening (Pleural Other), Pleural
-  effusion, Consolidation, Atelectasis, Lung Opacity, Infiltration (Lung Opacity), Pneumothorax, Rib fracture
-  (Fracture).
-- `vindr-non-overlap` (4): Aortic enlargement, Calcification, Tuberculosis, Mediastinal shift. Aortic enlargement is
-  borderline: "contour" is one of Enlarged Cardiomediastinum's phrases.
+- `vindr-overlap` (13): the labels the CheXpert labeller's mention phrases map to an intersection10 label. The rules
+  record which one: Cardiomegaly, Pneumonia, ILD (Lung Opacity), Pulmonary fibrosis (Pleural Other), Nodule/Mass and
+  Lung tumor (Lung Lesion), Pleural thickening (Pleural Other), Pleural effusion, Consolidation, Atelectasis, Lung
+  Opacity, Infiltration (Lung Opacity), Pneumothorax.
+- `vindr-non-overlap` (5): Aortic enlargement, Calcification, Tuberculosis, Mediastinal shift, Rib fracture (Fracture
+  isn't an intersection10 label). Aortic enlargement is borderline: "contour" is one of Enlarged Cardiomediastinum's
+  phrases, which isn't an intersection10 label either.
 
-Labels with fewer than 10 test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung
-cavity) and the catch-alls Other lesion and Other disease(s) are in neither set.
+No finding, labels with fewer than 10 test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged
+PA, Lung cavity) and the catch-alls Other lesion and Other disease(s) are in neither set. vindr-v1 and vindr-v2
+define overlap against chexbert14 instead: `vindr-overlap` (15) has No finding and Rib fracture too, and
+`vindr-non-overlap` (4) doesn't have Rib fracture.
 
 The images are decoded by `read_dicom_image` into the image cache: the modality rescale, then the file's linear VOI
 window if it has one (97% do), else min-max over the image, with MONOCHROME1 inverted. About a third of the files are
@@ -256,22 +281,30 @@ frontal images (Projection PA, AP or AP_horizontal) are used, which avoids label
 read from reports, not from images. Terms are stripped of surrounding whitespace (the table has e.g.
 `' pleural effusion'`). An image is positive for a term when the term is in its list (the reader `padchest-labels`).
 
-As for BRAX, patients are split 50 / 10 / 40 by ProtoSSL's stratifier. The classes are the labels of both label
-sets, 20-year age bins (study year − birth year) and sex. Val and test keep all of a patient's kept images. The
-training subsets are BRAX's method over both label sets' labels, nested from 8192 down to 256. The
+As for BRAX, patients are split 50 / 10 / 40 by ProtoSSL's stratifier. The classes are `STRATIFY_LABELS` (the 32
+terms of padchest-v2's two label sets, normal included), 20-year age bins (study year − birth year) and sex. Val and
+test keep all of a patient's kept images. The training subsets are BRAX's method over `STRATIFY_LABELS`, nested from
+8192 down to 256. The
 16-bit PNGs span the full 16-bit range (display-windowed), so they are scaled linearly to 8 bits like ReXGradient's.
 
 Both label sets keep PadChest's own names and include only terms with ≥ 185 of these images:
 
-- `padchest-overlap` (20): terms a CheXpert label covers. 13 match the CheXpert labeller's mention phrases:
-  normal, cardiomegaly, interstitial pattern, pleural effusion, pneumonia, apical pleural thickening, infiltrates,
-  laminar atelectasis, increased density, callus rib fracture, atelectasis, nodule, consolidation. 3 are borderline,
-  close to a CheXpert label although no phrase matches: vascular hilar enlargement (Edema / Enlarged
-  Cardiomediastinum), calcified granuloma (Lung Lesion), vertebral anterior compression (Fracture). 4 are Support
-  Devices: pacemaker, NSG tube, endotracheal tube, central venous catheter via jugular vein.
-- `padchest-non-overlap` (12): terms no CheXpert label covers: COPD signs, aortic elongation, scoliosis, vertebral
-  degenerative changes, air trapping, aortic atheromatosis, kyphosis, hemidiaphragm elevation, hiatal hernia,
-  bronchiectasis, emphysema, goiter.
+- `padchest-overlap` (12): terms that map to an intersection10 label (see
+  [Downstream overlap](#downstream-overlap-against-intersection10)). 11 match the CheXpert labeller's mention phrases:
+  cardiomegaly, interstitial pattern (Lung Opacity), pleural effusion, pneumonia, apical pleural thickening (Pleural
+  Other), infiltrates (Lung Opacity), laminar atelectasis, increased density (Lung Opacity), atelectasis, nodule (Lung
+  Lesion), consolidation. Calcified granuloma (Lung Lesion) is a semantic match: Lung Lesion already has nodule, and
+  nothing like it is non-overlap.
+- `padchest-non-overlap` (19): terms that map to no intersection10 label: COPD signs, aortic elongation, scoliosis,
+  vertebral degenerative changes, air trapping, aortic atheromatosis, kyphosis, hemidiaphragm elevation, hiatal hernia,
+  bronchiectasis, emphysema, goiter; the fractures callus rib fracture and vertebral anterior compression (Fracture);
+  vascular hilar enlargement (no other Edema term; its relatives aortic elongation and atheromatosis are non-overlap,
+  like VinDr's Aortic enlargement); the devices pacemaker, NSG tube, endotracheal tube, central venous catheter via
+  jugular vein (Support Devices).
+
+normal is in neither. padchest-v1 and padchest-v2 define overlap against chexbert14 instead: `padchest-overlap` (20)
+is normal, the 11, calcified granuloma, callus rib fracture, vertebral anterior compression, vascular hilar
+enlargement and the 4 devices; `padchest-non-overlap` (12) is the first 12 non-overlap terms above.
 
 The CheXpert labeller's `no_finding` phrases (copd, emphysema, kyphosis, granuloma, hernia, ...) only clear No
 Finding and set no label, so they don't count as overlap. Two literal phrase matches are in neither set:
@@ -293,9 +326,10 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
 so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, brax-v1,
-google-four-findings-v2, vindr-v2 and padchest-v2, each followed by a verify job, and skips those already built. The
-v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels), which stay as they are but
-re-derive only at that commit.
+google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each followed by a verify job, and
+skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels),
+which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3 redefine the label sets
+of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build commits.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.

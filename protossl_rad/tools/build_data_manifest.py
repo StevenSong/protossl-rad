@@ -18,8 +18,8 @@ recipes:
                         CheXbert labels ChestX-ray14's own labels cover: the copied LaB-RAG exports, ChestX-ray14's
                         Finding Labels mapped onto them
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
-                        nested training subsets over exactly these; label set chexpert14 = the release spreadsheet's
-                        labels
+                        nested training subsets over exactly these; label sets brax-overlap and brax-non-overlap = the
+                        release spreadsheet's labels
   google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert labels (linked into the dataset
                         root at derived/nih-google-labels), test = Google's test set, Google's validation patients
                         split into train and val, nested training subsets; label set google-four-findings = Google's
@@ -325,6 +325,26 @@ class DownstreamRecipe:
         return {}
 
 
+# the pretraining label set the downstream label sets' overlap is defined against: SupProto MCRN's labels
+OVERLAP_LABEL_SET = PretrainNihRecipe.label_set
+
+
+def overlap_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    # an overlap label set's mapping, each label -> the OVERLAP_LABEL_SET label it maps to, checked
+    unknown = set(mapping.values()) - set(_chestxray14_dataset.CHEXBERT_FROM_NIH)
+    if unknown:
+        raise ValueError(f"overlap labels map to {sorted(unknown)}, not {OVERLAP_LABEL_SET} labels")
+    return mapping
+
+
+def downstream_label_sets(dataset: str, entry: dict, overlap: dict[str, str], non_overlap: list[str]) -> dict:
+    # a downstream dataset's two label sets, <dataset>-overlap and <dataset>-non-overlap, over the same source
+    return {
+        f"{dataset}-overlap": {"label_names": list(overlap_mapping(overlap)), **entry},
+        f"{dataset}-non-overlap": {"label_names": list(non_overlap), **entry},
+    }
+
+
 class BraxRecipe(DownstreamRecipe):
     name = dataset = "brax"
     metadata = (_brax_dataset.METADATA_FILE,)
@@ -334,41 +354,42 @@ class BraxRecipe(DownstreamRecipe):
         table = _brax_dataset.derive_brax_images(
             path, views=PRETRAIN_VIEWS, min_short_edge=PRETRAIN_MIN_SHORT_EDGE
         ).assign(dataset="brax")
-        spreadsheet = _brax_dataset.METADATA_FILE
-        label_sets = {
-            "chexpert14": {
-                "label_names": list(CHEXBERT_LABELS),
-                "key": "image_id",
-                "coding": "chexbert",
-                "encoding": UNCERTAIN_NEGATIVE,
-                "datasets": {
-                    "brax": {
-                        "root": "dataset",
-                        "path": spreadsheet,
-                        "reader": "brax-spreadsheet",
-                        "reader_args": {},
-                        "files": {spreadsheet: file_sha256(Path(path) / spreadsheet)},
-                    }
-                },
-            }
+        m = _brax_dataset
+        source = {
+            "root": "dataset",
+            "path": m.METADATA_FILE,
+            "reader": "brax-spreadsheet",
+            "reader_args": {},
+            "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
         }
+        entry = {"key": "image_id", "coding": "chexbert", "encoding": UNCERTAIN_NEGATIVE}
+        entry["datasets"] = {"brax": source}
+        label_sets = downstream_label_sets("brax", entry, m.OVERLAP, m.NON_OVERLAP)
         rules = {
             "views": list(PRETRAIN_VIEWS),
             "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (PNG headers)",
             "split": {
                 "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the kept images",
-                "classes": "labels (raw 1 = positive), age bins, sex; per patient the max over its images",
+                "classes": "the 14 spreadsheet labels (raw 1 = positive), age bins, sex; per patient the max over its "
+                "images",
                 "fractions": _brax_dataset.SPLIT_FRACTIONS,
                 "seed": _brax_dataset.SPLIT_SEED,
                 "age_bins": _splits.AGE_BINS,
             },
             "train_subsets": {
-                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label held out, "
-                "the rest stratified by age bin x sex",
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per spreadsheet "
+                "label held out, the rest stratified by age bin x sex",
                 "sizes": list(_brax_dataset.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
             "val_test": "all kept images of each patient",
+            "labels": {
+                "raw": "the spreadsheet's CheXpert labeller labels; positive (1) -> 1, else 0",
+                "selection": ">= 10 test positives (drops Edema); not No Finding",
+                "overlap": f"a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels), itself",
+                "overlap_mapping": m.OVERLAP,
+                "non_overlap": f"not a {OVERLAP_LABEL_SET} label",
+            },
         }
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
@@ -442,10 +463,7 @@ class VindrRecipe(DownstreamRecipe):
             "files": {rel: file_sha256(Path(path) / rel) for rel in self.metadata},
         }
         entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
-        label_sets = {
-            "vindr-overlap": {"label_names": list(m.OVERLAP), **entry},
-            "vindr-non-overlap": {"label_names": list(m.NON_OVERLAP), **entry},
-        }
+        label_sets = downstream_label_sets("vindr", entry, m.OVERLAP, m.NON_OVERLAP)
         rules = {
             "images": "every image of the label files; each image is its own patient and study (no patient id kept)",
             "views": "all frontal (PA by the release's data filtering, the DICOMs keep no view tag)",
@@ -453,23 +471,26 @@ class VindrRecipe(DownstreamRecipe):
             "split": {
                 "test": "the official test set",
                 "train_val": "the official training images, by ProtoSSL's PTB-XL stratifier (_splits.stratify_groups)",
-                "classes": "the labels of both label sets (majority positives)",
+                "classes": "STRATIFY_LABELS (majority positives): vindr-v2's label sets",
+                "class_names": m.STRATIFY_LABELS,
                 "fractions": m.TRAIN_VAL_FRACTIONS,
                 "seed": m.SPLIT_SEED,
             },
             "train_subsets": {
-                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label of both "
-                "label sets held out, the rest drawn without strata (no age or sex)",
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per STRATIFY_LABELS "
+                "label held out, the rest drawn without strata (no age or sex)",
                 "sizes": list(m.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
             "labels": {
                 "train": f"positive when >= {m.MAJORITY} of the image's {m.READERS_PER_TRAIN_IMAGE} readers marked it",
                 "test": "the consensus label",
-                "overlap": "covered by the CheXpert labeller's mention phrases; VinDr label -> CheXpert label",
+                "overlap": f"maps to a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels) by the CheXpert labeller's "
+                f"mention phrases; VinDr label -> {OVERLAP_LABEL_SET} label",
                 "overlap_mapping": m.OVERLAP,
-                "non_overlap": "not covered (Aortic enlargement borderline: Enlarged Cardiomediastinum's 'contour')",
-                "dropped": "< 10 test positives, and the catch-alls Other lesion / Other disease(s)",
+                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (Rib fracture: Fracture; Aortic enlargement: "
+                "Enlarged Cardiomediastinum's 'contour')",
+                "dropped": "< 10 test positives, the catch-alls Other lesion / Other disease(s), and No finding",
             },
             "image_reader": "_cxr_image_io.read_dicom_image (decoded into the image cache)",
         }
@@ -494,37 +515,36 @@ class PadchestRecipe(DownstreamRecipe):
             "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
         }
         entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
-        label_sets = {
-            "padchest-overlap": {"label_names": list(m.OVERLAP), **entry},
-            "padchest-non-overlap": {"label_names": list(m.NON_OVERLAP), **entry},
-        }
+        label_sets = downstream_label_sets("padchest", entry, m.OVERLAP, m.NON_OVERLAP)
         rules = {
             "images": f"MethodLabel {m.METHOD} (labelled by physicians from the reports, not by PadChest's RNN)",
             "views": list(PRETRAIN_VIEWS),
             "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (PNG headers)",
             "split": {
                 "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the kept images",
-                "classes": "the labels of both label sets, age bins (study year - birth year), sex; per patient the "
-                "max over its images",
+                "classes": "STRATIFY_LABELS (padchest-v2's label sets), age bins (study year - birth year), sex; per "
+                "patient the max over its images",
+                "class_names": m.STRATIFY_LABELS,
                 "fractions": m.SPLIT_FRACTIONS,
                 "seed": m.SPLIT_SEED,
                 "age_bins": _splits.AGE_BINS,
             },
             "train_subsets": {
-                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label of both "
-                "label sets held out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into "
-                "the largest",
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per STRATIFY_LABELS "
+                "label held out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the "
+                "largest",
                 "sizes": list(m.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
             "val_test": "all kept images of each patient",
             "labels": {
                 "raw": "1 when the term is in the image's label list (terms stripped of whitespace), else 0",
-                "selection": ">= 185 physician-labelled frontal images; PadChest's own names",
-                "overlap": "covered by a CheXpert label (mention phrases; 3 borderline semantic matches); "
-                "PadChest label -> CheXpert label",
+                "selection": ">= 185 physician-labelled frontal images; PadChest's own names; not normal",
+                "overlap": f"maps to a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels): mention phrases, calcified "
+                f"granuloma semantically; PadChest label -> {OVERLAP_LABEL_SET} label",
                 "overlap_mapping": m.OVERLAP,
-                "non_overlap": "not covered by any CheXpert label",
+                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (fractures, devices, vascular hilar enlargement "
+                "included)",
                 "excluded": "pseudonodule and tuberculosis sequelae (literal phrase matches only)",
             },
         }

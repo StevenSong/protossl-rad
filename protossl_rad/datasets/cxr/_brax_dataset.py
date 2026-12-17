@@ -21,6 +21,24 @@ METADATA_FILE = "master_spreadsheet_update.csv"
 # (ProtoSSL kept the first record per patient). read by the data manifest recipe only
 # (protossl_rad.tools.build_data_manifest), runs read the manifest
 SPLIT_FRACTIONS = {"train": 0.5, "val": 0.1, "test": 0.4}
+# the label sets (the split and subsets stratify on all of CHEXBERT_LABELS). overlap: the intersection10 labels
+# (SupProto MCRN's, see `_chestxray14_dataset.CHEXBERT_FROM_NIH`), each itself; non-overlap: the others. both need
+# >= 10 test positives (VinDr's rule), which drops Edema (4); No Finding is in neither (not a finding)
+OVERLAP = {
+    label: label
+    for label in (
+        "Cardiomegaly",
+        "Lung Opacity",
+        "Lung Lesion",
+        "Consolidation",
+        "Pneumonia",
+        "Atelectasis",
+        "Pneumothorax",
+        "Pleural Effusion",
+        "Pleural Other",
+    )
+}
+NON_OVERLAP = ["Enlarged Cardiomediastinum", "Fracture", "Support Devices"]
 SPLIT_SEED = 0
 # ProtoSSL's nested training subsets (`nested_train_subsets`) of the kept training images: powers of 2 from 256
 # below the full split (9,574 images)

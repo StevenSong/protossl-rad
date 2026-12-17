@@ -16,35 +16,29 @@ from ._splits import demographic_classes, demographic_train_subsets, stratified_
 # manifest recipe only (protossl_rad.tools.build_data_manifest), runs read the manifest
 METADATA_FILE = "PADCHEST_chest_x_ray_images_labels_160K_01.02.19.csv.gz"
 METHOD = "Physician"
-# PadChest's own label names (>= 185 physician-labelled frontal images each). overlap: covered by a label of the
-# pretraining label set (the CheXpert label it maps to): by the CheXpert labeller's mention phrases, or semantically
-# for the borderline ones; non-overlap: not covered. a literal phrase match isn't enough: pseudonodule ("nodule") and
-# tuberculosis sequelae ("tube") are in neither. the no_finding phrases (copd, emphysema, kyphosis, ...) only clear
-# No Finding, they don't cover a label
-OVERLAP = {
-    "normal": "No Finding",
-    "cardiomegaly": "Cardiomegaly",
-    "interstitial pattern": "Lung Opacity",
-    "pleural effusion": "Pleural Effusion",
-    "pneumonia": "Pneumonia",
-    "apical pleural thickening": "Pleural Other",
-    "infiltrates": "Lung Opacity",
-    "laminar atelectasis": "Atelectasis",
-    "increased density": "Lung Opacity",
-    "callus rib fracture": "Fracture",
-    "atelectasis": "Atelectasis",
-    "nodule": "Lung Lesion",
-    "consolidation": "Consolidation",
-    # borderline: no mention phrase matches, but the finding is close to the CheXpert label
-    "vascular hilar enlargement": "Edema / Enlarged Cardiomediastinum (borderline)",
-    "calcified granuloma": "Lung Lesion (borderline)",
-    "vertebral anterior compression": "Fracture (borderline)",
-    "pacemaker": "Support Devices",
-    "NSG tube": "Support Devices",
-    "endotracheal tube": "Support Devices",
-    "central venous catheter via jugular vein": "Support Devices",
-}
-NON_OVERLAP = [
+# the labels the split and the training subsets stratify on, PadChest's own names (>= 185 physician-labelled frontal
+# images each) in this order: padchest-v2's label sets, so later manifests keep its splits and subsets
+STRATIFY_LABELS = [
+    "normal",
+    "cardiomegaly",
+    "interstitial pattern",
+    "pleural effusion",
+    "pneumonia",
+    "apical pleural thickening",
+    "infiltrates",
+    "laminar atelectasis",
+    "increased density",
+    "callus rib fracture",
+    "atelectasis",
+    "nodule",
+    "consolidation",
+    "vascular hilar enlargement",
+    "calcified granuloma",
+    "vertebral anterior compression",
+    "pacemaker",
+    "NSG tube",
+    "endotracheal tube",
+    "central venous catheter via jugular vein",
     "COPD signs",
     "aortic elongation",
     "scoliosis",
@@ -58,12 +52,54 @@ NON_OVERLAP = [
     "emphysema",
     "goiter",
 ]
+# the label sets, PadChest's own names. overlap: the term maps to an intersection10 label (SupProto MCRN's labels, see
+# `_chestxray14_dataset.CHEXBERT_FROM_NIH`): the mapping, by the CheXpert labeller's mention phrases, or semantically
+# for calcified granuloma (Lung Lesion already has nodule); non-overlap: it doesn't. a literal phrase match isn't
+# enough: pseudonodule ("nodule") and tuberculosis sequelae ("tube") are in neither. the no_finding phrases (copd,
+# emphysema, kyphosis, ...) only clear No Finding, they don't cover a label. normal is in neither (not a finding)
+OVERLAP = {
+    "cardiomegaly": "Cardiomegaly",
+    "interstitial pattern": "Lung Opacity",
+    "pleural effusion": "Pleural Effusion",
+    "pneumonia": "Pneumonia",
+    "apical pleural thickening": "Pleural Other",
+    "infiltrates": "Lung Opacity",
+    "laminar atelectasis": "Atelectasis",
+    "increased density": "Lung Opacity",
+    "atelectasis": "Atelectasis",
+    "nodule": "Lung Lesion",
+    "consolidation": "Consolidation",
+    "calcified granuloma": "Lung Lesion",
+}
+# fractures and devices: Fracture and Support Devices aren't intersection10 labels. vascular hilar enlargement: no other
+# Edema term, and its relatives aortic elongation / atheromatosis are non-overlap too
+NON_OVERLAP = [
+    "COPD signs",
+    "aortic elongation",
+    "scoliosis",
+    "vertebral degenerative changes",
+    "air trapping",
+    "aortic atheromatosis",
+    "kyphosis",
+    "hemidiaphragm elevation",
+    "hiatal hernia",
+    "bronchiectasis",
+    "emphysema",
+    "goiter",
+    "callus rib fracture",
+    "vertebral anterior compression",
+    "vascular hilar enlargement",
+    "pacemaker",
+    "NSG tube",
+    "endotracheal tube",
+    "central venous catheter via jugular vein",
+]
 # no official split: as BRAX (see `_brax_dataset`), patients split 50 / 10 / 40 by ProtoSSL's PTB-XL stratifier on
-# the labels of both label sets, age bins and sex
+# STRATIFY_LABELS, age bins and sex
 SPLIT_FRACTIONS = {"train": 0.5, "val": 0.1, "test": 0.4}
 SPLIT_SEED = 0
-# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, positives of both label sets held out, age bin
-# x sex) of the training images: powers of 2 from 256 below the full split (13,217 images)
+# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, a positive of each STRATIFY_LABELS label held
+# out, age bin x sex) of the training images: powers of 2 from 256 below the full split (13,217 images)
 TRAIN_SUBSET_SIZES = (8192, 4096, 2048, 1024, 512, 256)
 
 
@@ -114,7 +150,7 @@ def derive_padchest_images(dataset_path: str, *, views: Sequence[VIEW_T], min_sh
     """
     the images of a PadChest data manifest: the physician-labelled images of the views with a short edge >=
     min_short_edge (PNG headers), split by patient (`SPLIT_FRACTIONS`), nested training subsets
-    (`TRAIN_SUBSET_SIZES`). every label of OVERLAP and NON_OVERLAP has a positive in every split
+    (`TRAIN_SUBSET_SIZES`), both stratified on STRATIFY_LABELS. every one of them has a positive in every split
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     images = read_padchest_images(dataset_path)
@@ -123,9 +159,8 @@ def derive_padchest_images(dataset_path: str, *, views: Sequence[VIEW_T], min_sh
         [str(Path(dataset_path) / p) for p in images["rel_path"]], desc="Reading padchest image sizes"
     )
     images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
-    used = list(OVERLAP) + NON_OVERLAP
     labels = read_padchest_labels(str(Path(dataset_path) / METADATA_FILE))
-    positives = (labels.loc[images["image_id"], used] == 1).set_axis(images.index)
+    positives = (labels.loc[images["image_id"], STRATIFY_LABELS] == 1).set_axis(images.index)
     classes = pd.concat([positives, demographic_classes(images["age"], images["sex"])], axis=1)
     splits = stratified_group_splits(classes, images["patient_id"], SPLIT_FRACTIONS, seed=SPLIT_SEED)
     images["split"] = images["patient_id"].map(splits)

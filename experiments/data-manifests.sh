@@ -5,7 +5,10 @@
 # vindr-v2 (VinDr-CXR) and padchest-v2 (PadChest's physician-labelled images); the v2s are the v1s' images, splits
 # and labels plus ProtoSSL's nested training subsets (the v1s stay as built, from 99051ad). mcrn-v1 (recipe
 # pretrain-nih) is mcr-v2's images plus every NIH ChestX-ray14 image (all train, as in RAD-DINO), for the MCRN arms;
-# its one label set intersection10 is the CheXbert labels NIH's own labels cover. mcr-v2 and mcrn-v1 build and
+# its one label set intersection10 is the CheXbert labels NIH's own labels cover. brax-v2, vindr-v3 and padchest-v3,
+# for the MCRN models, are brax-v1's, vindr-v2's and padchest-v2's images, splits and subsets with the label sets
+# <dataset>-overlap / <dataset>-non-overlap redefined against intersection10 (No Finding dropped; BRAX split in two);
+# their data.csv must be byte-identical to the older one's. mcr-v2 and mcrn-v1 build and
 # verify on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never
 # overwritten: one that exists is skipped, so this only submits the ones not built yet.
 set -euo pipefail
@@ -36,4 +39,7 @@ manifest brax-v1 brax "" "--dataset brax $CXR/brax"
 manifest google-four-findings-v2 google-four-findings "" "--dataset chestx-ray14 $CXR/chestx-ray14"
 manifest vindr-v2 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v2 padchest "" "--dataset padchest $CXR/padchest"
+manifest brax-v2 brax "" "--dataset brax $CXR/brax"
+manifest vindr-v3 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
+manifest padchest-v3 padchest "" "--dataset padchest $CXR/padchest"
 echo "${ids# }"

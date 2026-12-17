@@ -12,13 +12,14 @@ from protossl_rad.datasets.cxr._padchest_dataset import (
     NON_OVERLAP,
     OVERLAP,
     SPLIT_FRACTIONS,
+    STRATIFY_LABELS,
     derive_padchest_images,
     read_padchest_labels,
 )
 from protossl_rad.tools import build_data_manifest as tool
 
 N_PATIENTS = 300
-TERMS = list(OVERLAP) + NON_OVERLAP
+TERMS = STRATIFY_LABELS
 
 
 @pytest.fixture
@@ -79,7 +80,7 @@ def test_derive_padchest_images(padchest_root):
     assert images.loc[images["patient_id"] == "patient_5", "age"].item() == 2015 - 1935
     patients = images["split"].value_counts(normalize=True)
     assert all(abs(patients[split] - f) < 0.05 for split, f in SPLIT_FRACTIONS.items())
-    # nested subsets of the training images, every term of both label sets positive in each
+    # nested subsets of the training images, every split class positive in each
     labels = read_padchest_labels(f"{padchest_root}/{METADATA_FILE}").loc[images["image_id"], TERMS]
     labels = labels.set_axis(images.index)
     assert images.loc[images["split"] != "train", "train_subset"].isna().all()
@@ -96,6 +97,7 @@ def test_padchest_build_open_verify(padchest_root, tmp_path, capsys, monkeypatch
     paths = {"padchest": padchest_root}
     tool.build(argparse.Namespace(out=str(out), recipe="padchest", report_labels=None, allow_dirty=True), paths)
     m = open_data_manifest(str(out))
+    assert m.label_set("padchest-overlap")["label_names"] == list(OVERLAP) and "normal" not in OVERLAP
     assert m.label_set("padchest-non-overlap")["label_names"] == NON_OVERLAP
     for split in ("train", "val", "test"):
         for label_set in ("padchest-overlap", "padchest-non-overlap"):

@@ -16,12 +16,13 @@ from protossl_rad.datasets.cxr._vindr_dataset import (  # noqa: E402
     LABELS_DIR,
     NON_OVERLAP,
     OVERLAP,
+    STRATIFY_LABELS,
     derive_vindr_images,
     read_vindr_labels,
 )
 from protossl_rad.tools import build_data_manifest as tool  # noqa: E402
 
-LABELS = list(OVERLAP) + NON_OVERLAP + ["Other lesion"]
+LABELS = STRATIFY_LABELS + ["Other lesion"]
 N_TRAIN, N_TEST = 200, 60
 
 
@@ -115,9 +116,9 @@ def test_derive_vindr_images(vindr_root, monkeypatch):
     assert abs((images["split"] == "val").sum() / N_TRAIN - 0.2) < 0.05
     official = images["image_id"].str[:2].map({"tr": "train", "te": "test"})
     assert images["rel_path"].equals(official + "/" + images["image_id"] + ".dicom")
-    # nested subsets of the training images, every label of both label sets positive in each
-    used = list(OVERLAP) + NON_OVERLAP
-    labels = read_vindr_labels(f"{vindr_root}/{LABELS_DIR}").loc[images["image_id"], used].set_axis(images.index)
+    # nested subsets of the training images, every split class positive in each
+    labels = read_vindr_labels(f"{vindr_root}/{LABELS_DIR}").loc[images["image_id"], STRATIFY_LABELS]
+    labels = labels.set_axis(images.index)
     assert images.loc[images["split"] != "train", "train_subset"].isna().all()
     previous = set(images.index[images["split"] == "train"])
     for size in (96, 48):
@@ -135,6 +136,7 @@ def test_vindr_build_open_verify(vindr_root, tmp_path, capsys, monkeypatch):
     m = open_data_manifest(str(out))
     assert sorted(m.label_sets) == ["vindr-non-overlap", "vindr-overlap"]
     assert m.label_set("vindr-overlap")["label_names"] == list(OVERLAP)
+    assert m.label_set("vindr-non-overlap")["label_names"] == NON_OVERLAP and "No finding" not in OVERLAP
     for split in ("train", "val", "test"):
         for label_set in m.label_sets:
             ds = ManifestCXRDataset(

@@ -11,10 +11,11 @@ from test_report_labels import ToyDataset, export, toy_pretrain  # noqa: F401 (f
 
 from protossl_rad.datasets import file_sha256
 from protossl_rad.datasets.cxr import CHEXBERT_LABELS, ManifestCXRDataset, open_data_manifest
-from protossl_rad.datasets.cxr import _brax_dataset, _splits
+from protossl_rad.datasets.cxr import _brax_dataset, _chestxray14_dataset, _padchest_dataset, _splits, _vindr_dataset
 from protossl_rad.tools import build_data_manifest as tool
 
 CM = CHEXBERT_LABELS.index("Cardiomegaly")
+
 
 
 def build_args(out, recipe, report_labels=None):
@@ -109,24 +110,30 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     assert m.train_subset_sizes == [32, 64] and set(table.loc[table["train_subset"].notna(), "split"]) == {"train"}
     assert m.provenance["counts"]["images"]["brax"]["train_subsets"] == {"32": 32, "64": 64}
     assert m.provenance["datasets"]["brax"]["release_files"].keys() == {_brax_dataset.METADATA_FILE, "SHA256SUMS.txt"}
-    entry = m.label_set("chexpert14")
+    assert sorted(m.label_sets) == ["brax-non-overlap", "brax-overlap"]
+    entry = m.label_set("brax-overlap")
     assert entry["datasets"]["brax"]["root"] == "dataset" and entry["key"] == "image_id"
+    assert entry["label_names"] == list(_brax_dataset.OVERLAP) and "Edema" not in entry["label_names"]
+    assert m.label_set("brax-non-overlap")["label_names"] == _brax_dataset.NON_OVERLAP
+    assert m.provenance["rules"]["labels"]["overlap_mapping"]["Pleural Other"] == "Pleural Other"
+    cm = entry["label_names"].index("Cardiomegaly")
 
     for split in ("train", "val", "test"):
-        ds = ManifestCXRDataset(
-            manifest=m, name="brax", dataset_path=brax_root, split=split, label_set="chexpert14", use_cache=False
-        )
-        assert ((ds.labels == 1).sum(0) > 0).all()  # every label positive in every split
+        for label_set in m.label_sets:
+            common = dict(manifest=m, name="brax", dataset_path=brax_root, use_cache=False)
+            ds = ManifestCXRDataset(**common, split=split, label_set=label_set)
+            assert ((ds.labels == 1).sum(0) > 0).all()  # every label positive in every split
         # Cardiomegaly 1 / 0 / uncertain / not mentioned -> 1, 0, 0, 0
+        ds = ManifestCXRDataset(**common, split=split, label_set="brax-overlap")
         for p, row in zip(ds._df["patient_id"], ds.labels):
-            assert row[CM] == [1, 0, 0, 0][int(p[3:]) % 4]
+            assert row[cm] == [1, 0, 0, 0][int(p[3:]) % 4]
     sub = ManifestCXRDataset(
         manifest=m,
         name="brax",
         dataset_path=brax_root,
         split="train",
         train_subset=32,
-        label_set="chexpert14",
+        label_set="brax-non-overlap",
         use_cache=False,
     )
     assert len(sub) == 32 and ((sub.labels == 1).sum(0) > 0).all()  # a held-out positive per label
@@ -138,6 +145,19 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     with pytest.raises(SystemExit):
         tool.verify(argparse.Namespace(manifest=str(out)), {"brax": brax_root})
     assert "re-derived data.csv differs" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("m", [_brax_dataset, _vindr_dataset, _padchest_dataset], ids=lambda m: m.__name__)
+def test_downstream_overlap_against_intersection10(m):
+    # overlap labels map to SupProto MCRN's labels, the two sets are disjoint, and the split stratifies on both
+    assert set(m.OVERLAP.values()) <= set(_chestxray14_dataset.CHEXBERT_FROM_NIH) and tool.OVERLAP_LABEL_SET == (
+        "intersection10"
+    )
+    assert not set(m.OVERLAP) & set(m.NON_OVERLAP) and len(set(m.NON_OVERLAP)) == len(m.NON_OVERLAP)
+    stratified = CHEXBERT_LABELS if m is _brax_dataset else m.STRATIFY_LABELS
+    assert set(m.OVERLAP) | set(m.NON_OVERLAP) <= set(stratified)
+    with pytest.raises(ValueError, match="not intersection10 labels"):
+        tool.overlap_mapping({**m.OVERLAP, "x": "Fracture"})
 
 
 def test_brax_subsets_must_nest(brax_root, tmp_path, monkeypatch):  # noqa: F811

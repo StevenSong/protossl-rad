@@ -20,12 +20,35 @@ READERS_PER_TRAIN_IMAGE = 3
 # a training image is positive for a label when at least this many of its readers marked it (the test set's labels
 # are a consensus already)
 MAJORITY = 2
-# VinDr's own label names. overlap: covered by the CheXpert labeller's mention phrases (which CheXbert imitates), i.e.
-# by a label of the pretraining label set (the CheXpert label it maps to); non-overlap: not covered. labels with < 10
-# test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung cavity) and the catch-alls
-# (Other lesion, Other disease(s)) are in neither
+# the labels the split and the training subsets stratify on (majority positives), VinDr's own names in this order:
+# vindr-v2's label sets, so later manifests keep its splits and subsets. labels with < 10 test positives (Edema,
+# Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung cavity) and the catch-alls (Other lesion, Other
+# disease(s)) are in none
+STRATIFY_LABELS = [
+    "No finding",
+    "Cardiomegaly",
+    "Pneumonia",
+    "ILD",
+    "Pulmonary fibrosis",
+    "Nodule/Mass",
+    "Lung tumor",
+    "Pleural thickening",
+    "Pleural effusion",
+    "Consolidation",
+    "Atelectasis",
+    "Lung Opacity",
+    "Infiltration",
+    "Pneumothorax",
+    "Rib fracture",
+    "Aortic enlargement",
+    "Calcification",
+    "Tuberculosis",
+    "Mediastinal shift",
+]
+# the label sets, VinDr's own names. overlap: the label maps to an intersection10 label (SupProto MCRN's labels, see
+# `_chestxray14_dataset.CHEXBERT_FROM_NIH`) by the CheXpert labeller's mention phrases, which CheXbert imitates: the
+# mapping; non-overlap: it doesn't. No finding is in neither (not a finding)
 OVERLAP = {
-    "No finding": "No Finding",
     "Cardiomegaly": "Cardiomegaly",
     "Pneumonia": "Pneumonia",
     "ILD": "Lung Opacity",
@@ -39,17 +62,17 @@ OVERLAP = {
     "Lung Opacity": "Lung Opacity",
     "Infiltration": "Lung Opacity",
     "Pneumothorax": "Pneumothorax",
-    "Rib fracture": "Fracture",
 }
-# Aortic enlargement is borderline (Enlarged Cardiomediastinum's "contour"), counted as non-overlap
-NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis", "Mediastinal shift"]
+# Rib fracture: Fracture isn't an intersection10 label. Aortic enlargement: Enlarged Cardiomediastinum's "contour"
+# isn't either
+NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis", "Mediastinal shift", "Rib fracture"]
 # the official test set is the test split, the official training images are split into train and val by ProtoSSL's
-# stratifier on the labels of both label sets (majority positives)
+# stratifier on STRATIFY_LABELS
 TRAIN_VAL_FRACTIONS = {"train": 0.9, "val": 0.1}
 SPLIT_SEED = 0
-# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, positives of both label sets held out) of the
-# training images: powers of 2 from 256 below the full split (13,496 images). no age or sex (see above), so the rest
-# is drawn without strata
+# ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, a positive of each STRATIFY_LABELS label held
+# out) of the training images: powers of 2 from 256 below the full split (13,496 images). no age or sex (see above),
+# so the rest is drawn without strata
 TRAIN_SUBSET_SIZES = (8192, 4096, 2048, 1024, 512, 256)
 
 
@@ -88,7 +111,8 @@ def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFra
     """
     the images of a VinDr-CXR data manifest: every labelled image with a short edge >= min_short_edge (DICOM
     Rows / Columns), test = the official test set, the official training images split into train and val, nested
-    training subsets (`TRAIN_SUBSET_SIZES`). every label of OVERLAP and NON_OVERLAP has a positive in every split
+    training subsets (`TRAIN_SUBSET_SIZES`), both stratified on STRATIFY_LABELS. every one of them has a positive in
+    every split
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     labels_dir = Path(dataset_path) / LABELS_DIR
@@ -105,8 +129,8 @@ def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFra
         sizes = list(tqdm(pool.imap(_dicom_size, paths, chunksize=64), total=len(paths), desc="Reading vindr sizes"))
     images["width"], images["height"] = zip(*sizes)
     images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
-    used = list(OVERLAP) + NON_OVERLAP
-    positives = (read_vindr_labels(str(labels_dir)).loc[images["image_id"], used] == 1).set_axis(images.index)
+    labels = read_vindr_labels(str(labels_dir))
+    positives = (labels.loc[images["image_id"], STRATIFY_LABELS] == 1).set_axis(images.index)
     images["split"] = "test"
     dev = images[images["official"] == "train"]
     splits = stratified_group_splits(positives.loc[dev.index], dev["image_id"], TRAIN_VAL_FRACTIONS, seed=SPLIT_SEED)
