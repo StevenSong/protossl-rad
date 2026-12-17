@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from PIL import Image
+from test_brax import N_PATIENTS as N_BRAX_PATIENTS
+from test_brax import brax_root  # noqa: F401 (fixture)
 from test_report_labels import export, toy_pretrain  # noqa: F401 (fixtures)
 
 from protossl_rad.datasets import file_sha256
@@ -233,6 +235,53 @@ def test_pretrain_nih_build_open_verify(toy_pretrain, nih_root, tmp_path, capsys
 
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {3 * N_PATIENTS + 4} images reproduced" in capsys.readouterr().out
+
+
+def test_pretrain_nih_brax_build_open_verify(
+    toy_pretrain, nih_root, brax_root, tmp_path, capsys, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(tool, "PRETRAIN_MIN_SHORT_EDGE", 20)
+    toy_paths, export_dir = toy_pretrain
+    paths = {**toy_paths, "chestx-ray14": nih_root, "brax": brax_root}
+    report_labels = [["toy", export_dir]]
+    with pytest.raises(SystemExit, match="takes --dataset chestx-ray14 besides"):
+        tool.build(args(tmp_path / "nih-only", "pretrain-nih", report_labels), paths)
+    with pytest.raises(SystemExit, match="takes --dataset chestx-ray14 and brax besides"):
+        no_brax = {**toy_paths, "chestx-ray14": nih_root}
+        tool.build(args(tmp_path / "no-brax", "pretrain-nih-brax", report_labels), no_brax)
+    # one BRAX image a strip (long / short edge 6 > max_aspect_ratio): not a radiograph, left out
+    strip = Path(brax_root, "images/id_0001/Study_1/Series_0/image-1-0.png")
+    Image.fromarray(np.zeros((120, 20), dtype=np.uint8)).save(strip)
+    out = tmp_path / "data-manifests" / "toy-nih-brax-v1"
+    tool.build(args(out, "pretrain-nih-brax", report_labels), paths)
+
+    m = open_data_manifest(str(out))
+    assert m.provenance["recipe"] == "pretrain-nih-brax" and m.datasets == ["brax", "chestx-ray14", "toy"]
+    # every BRAX image in train, every view; the toy dataset's lateral now kept too (the report filter still applies)
+    brax = m.table[m.table["dataset"] == "brax"]
+    assert len(brax) == 4 * N_BRAX_PATIENTS - 1 and brax["train_subset"].isna().all()
+    assert (brax["split"] == "train").all()
+    assert brax.groupby("view").size().to_dict() == {"frontal": 599, "lateral": 300, "other": 300}
+    assert "image-1-0" not in set(brax["image_id"]) and m.provenance["rules"]["max_aspect_ratio"].startswith("5 ")
+    assert list(m.table.loc[m.table["dataset"] == "toy", "image_id"]) == ["i0", "i1", "i2", "i3", "i4"]
+    assert m.provenance["rules"]["views"]["kept"] == ["frontal", "lateral", "other"]
+    spreadsheet = "master_spreadsheet_update.csv"
+    assert m.provenance["datasets"]["brax"]["release_files"] == {spreadsheet: file_sha256(f"{brax_root}/{spreadsheet}")}
+    entry = m.label_set("intersection10")
+    assert sorted(entry["datasets"]) == ["brax", "chestx-ray14", "toy"] and entry["key"] == "study_id"
+    assert entry["datasets"]["brax"]["reader"] == "brax-study-labels"
+
+    # BRAX's targets: its study labels under intersection10, uncertain and not mentioned negative
+    cm = list(CHEXBERT_FROM_NIH).index("Cardiomegaly")
+    common = dict(manifest=m, split="train", label_set="intersection10", use_cache=False)
+    ds = ManifestCXRDataset(**common, name="brax", dataset_path=brax_root)
+    assert ds.labels.shape == (4 * N_BRAX_PATIENTS - 1, 10)
+    assert int(ds.labels[:, cm].sum()) == 4 * N_BRAX_PATIENTS // 4  # Cardiomegaly 1 for every 4th patient (not 1)
+    counts = m.provenance["counts"]["labels"]["intersection10"]["brax"]["train"]["Cardiomegaly"]
+    assert counts == {"positive": 300, "uncertain": 300, "unknown": 0}
+
+    tool.verify(argparse.Namespace(manifest=str(out)), paths)
+    assert f"OK, {4 * N_BRAX_PATIENTS - 1 + 3 * N_PATIENTS + 5} images reproduced" in capsys.readouterr().out
 
 
 def test_cache_tools_on_a_manifest(toy_pretrain, nih_root, tmp_path, capsys, monkeypatch):  # noqa: F811

@@ -16,7 +16,8 @@ Every pipeline uses manifests:
 
 The two MCR arms see the same images, so they differ only in their objective. The MCRN arms (ProtoSSL MCRN and
 SupProto MCRN) do the same on `mcrn-v1`: mcr-v2's images plus NIH ChestX-ray14, with SupProto MCRN on the label set
-`intersection10`.
+`intersection10`. The MCRNB arms use `mcrnb-v1`: mcrn-v1's datasets plus BRAX, with every view, on the same label
+set.
 
 A manifest is a directory under `/shared/gpudata/songs1/protossl-rad-shared/data-manifests/<name>/`. Once built, it
 is never changed. A new derivation gets a new name (`mcr-v3`, `brax-v2`, ...).
@@ -78,15 +79,17 @@ label sets of one manifest.
 |---|---|---|---|
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `pretrain-nih` | pretrain | `pretrain`'s images plus every frontal ChestX-ray14 image with short edge ≥ 518 px, all in train | `intersection10`: the 10 CheXbert labels ChestX-ray14's own labels cover; LaB-RAG's export for the three, ChestX-ray14's `Finding Labels` mapped onto them |
+| `pretrain-nih-brax` | pretrain | `pretrain-nih`'s datasets plus every BRAX image of its spreadsheet, all in train; every view (frontal, lateral, other) in every split, short edge ≥ 518 px, long / short edge ≤ 5, studies with a report label | `intersection10`, BRAX's labels its spreadsheet's CheXpert labeller labels per study |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`: the release spreadsheet's labels |
 | `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
 | `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val; nested training subsets | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
-(`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`). ChestX-ray14 is in both: it joined pretraining with `pretrain-nih`, so
-its downstream manifests (`google-four-findings`) are only for models pretrained without it. Nothing checks this at
-transfer time, so the transfer scripts of NIH-pretrained models must leave them out.
+(`PRETRAIN_DATASETS`, `DOWNSTREAM_DATASETS`). ChestX-ray14 and BRAX are in both: ChestX-ray14 joined pretraining with
+`pretrain-nih` and BRAX with `pretrain-nih-brax`, so their downstream manifests (`google-four-findings`, `brax`) are
+only for models pretrained without them. Nothing checks this at transfer time, so the transfer scripts of models
+pretrained on them must leave them out.
 
 ### pretrain: report labels (upstream, LaB-RAG)
 
@@ -179,6 +182,28 @@ The three report-labelled datasets keep their CheXbert values, and `chexbert-unc
 No Finding is left out: CheXbert clears it on any finding except Support Devices, ChestX-ray14 on any of its 14.
 CheXbert's Lung Opacity means that an opacity is mentioned, so it isn't a parent label: P(Lung Opacity |
 Consolidation) is only .33-.41 in mcr-v2. ChestX-ray14's Emphysema and Hernia have no CheXbert label.
+
+### pretrain-nih-brax: MCRNB, BRAX and every view
+
+`mcrnb-v1` (the dataset MCRNB) adds BRAX to mcrn-v1's datasets, and keeps every view instead of only frontals, in
+every split of every dataset: frontal, lateral and other (a view tag that is neither, or none). The report filter
+stays: the three report-labelled datasets keep only studies with a labelled findings or impression section, as in
+`pretrain`. RAD-DINO also pretrained on BRAX and on every view, but on MIMIC-CXR's whole official train split, so
+MCRNB has ~31k fewer MIMIC images than RAD-DINO (studies without a labelled section).
+
+BRAX has no official split, so all of it is train, as ChestX-ray14. Every image of its spreadsheet goes in (294 PNGs
+on disk have no row and are left out). Its blank ViewPosition images (~27%, a frontal / lateral mix) are view other.
+Its labels are the spreadsheet's, from the CheXpert labeller on the study report (1 / 0 / -1 / blank). They are the
+same on each image of a study, which the reader (`brax-study-labels`) checks, because the pretraining label set is
+keyed by study. BRAX keeps the intersection10 labels under the same names, encoded as the report label exports
+(`chexbert-uncertain-negative`).
+
+One more rule, in every dataset: the long edge is at most 5 times the short edge. BRAX has 9 images 1024 px wide
+and 8,620 to 237,894 px tall (2 tagged PA, 1 L), which aren't radiographs and which the short-edge rule doesn't catch.
+CheXpert+, MIMIC-CXR and ReXGradient reach 4.38, and ChestX-ray14 is all square, so only these 9 drop. Two of them
+(the PA ones) are in brax-v1 / brax-v2, which stay as built.
+
+BRAX leaves downstream for MCRNB models: the downstream sets are VinDr-CXR and PadChest.
 
 ### brax
 
@@ -325,7 +350,7 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 5. makes the files read-only and publishes the directory with a single rename
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
-so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, brax-v1,
+so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1, brax-v1,
 google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each followed by a verify job, and
 skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels),
 which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3 redefine the label sets
@@ -362,7 +387,7 @@ included. So they don't depend on the split or the subset.
 The image cache is node-local, under the dataset's name. `cache_cxr_images --data-manifest DIR --dataset NAME ROOT`
 caches a manifest's images of a dataset, and `check_cxr_cache --data-manifest DIR --dataset NAME ROOT ...` checks them.
 This mode covers datasets without a source dataset class, such as ChestX-ray14. Pretraining doesn't build the cache,
-so `experiments/image-cache.sh` builds `mcrn-v1`'s on every node.
+so `experiments/image-cache.sh` builds `mcrn-v1`'s on every node, and `experiments/image-cache-mcrnb.sh` `mcrnb-v1`'s.
 
 ## Caveats
 

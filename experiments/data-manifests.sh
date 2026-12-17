@@ -8,9 +8,12 @@
 # its one label set intersection10 is the CheXbert labels NIH's own labels cover. brax-v2, vindr-v3 and padchest-v3,
 # for the MCRN models, are brax-v1's, vindr-v2's and padchest-v2's images, splits and subsets with the label sets
 # <dataset>-overlap / <dataset>-non-overlap redefined against intersection10 (No Finding dropped; BRAX split in two);
-# their data.csv must be byte-identical to the older one's. mcr-v2 and mcrn-v1 build and
-# verify on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never
-# overwritten: one that exists is skipped, so this only submits the ones not built yet.
+# their data.csv must be byte-identical to the older one's. mcrnb-v1 (recipe pretrain-nih-brax, dataset MCRNB) is
+# mcrn-v1's datasets plus every BRAX image (all train, BRAX leaves downstream), every view (frontal, lateral, other)
+# in every split, the report filter kept; label set intersection10 with BRAX's spreadsheet labels per study.
+# mcr-v2, mcrn-v1 and mcrnb-v1 build and verify on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed
+# metadata cached. A manifest is never overwritten: one that exists is skipped, so this only submits the ones not
+# built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,6 +38,8 @@ manifest() { # name, recipe, build-only options, data options (both jobs), sbatc
 }
 manifest mcr-v2 pretrain "$REPORT_LABELS" "$PRETRAIN" -w kg35-nvl03
 manifest mcrn-v1 pretrain-nih "$REPORT_LABELS" "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14" -w kg35-nvl03
+manifest mcrnb-v1 pretrain-nih-brax "$REPORT_LABELS" \
+  "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14 --dataset brax $CXR/brax" -w kg35-nvl03
 manifest brax-v1 brax "" "--dataset brax $CXR/brax"
 manifest google-four-findings-v2 google-four-findings "" "--dataset chestx-ray14 $CXR/chestx-ray14"
 manifest vindr-v2 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"

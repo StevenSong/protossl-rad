@@ -58,10 +58,10 @@ VIEWS = ("frontal", "lateral", "other")
 # the label set images.csv of protossl-rad before data manifests (mcr-v1): a manifest's image identity is the sha256
 # of these columns in that file's format, so runs on another manifest of the same images can be checked against it
 IMAGE_SET_COLUMNS = ["dataset", "image_id", "study_id", "split"]
-# used for self-supervised pretraining, downstream datasets must never be added here. ChestX-ray14 is the exception,
-# in both: it joined pretraining (recipe pretrain-nih, as in RAD-DINO), so its downstream manifest is only for models
-# pretrained without it
-PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient", "chestx-ray14"]
+# used for self-supervised pretraining, downstream datasets must never be added here. ChestX-ray14 and BRAX are the
+# exceptions, in both: they joined pretraining (recipes pretrain-nih and pretrain-nih-brax, as in RAD-DINO), so their
+# downstream manifests are only for models pretrained without them
+PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient", "chestx-ray14", "brax"]
 # downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
 DOWNSTREAM_DATASETS: list[str] = ["brax", "chestx-ray14", "vindr-cxr", "padchest"]
 

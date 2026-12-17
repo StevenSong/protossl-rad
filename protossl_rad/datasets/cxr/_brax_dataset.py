@@ -12,7 +12,9 @@ from ._splits import demographic_classes, demographic_train_subsets, stratified_
 # (CheXpert labeler on the reports: 1 / 0 / -1 uncertain / blank not mentioned), the DICOM ViewPosition, patient age
 # (years, "85 or more") and sex. images at
 #   <root>/images/id_<patient>/Study_<uid>/Series_<uid>/image-<uid>.png (8-bit, long edge 1024)
-# ViewPosition is blank for ~27% of images, a mix of frontal and lateral, so they are "other" (not frontal)
+# ViewPosition is blank for ~27% of images, a mix of frontal and lateral, so they are "other" (not frontal).
+# downstream (recipe brax) for models pretrained without it; a pretraining source of recipe pretrain-nih-brax (all of
+# it in train, as RAD-DINO pretrained on it)
 METADATA_FILE = "master_spreadsheet_update.csv"
 # BRAX has no official split. as ProtoSSL's ECG datasets without one (see `_splits`): patients split by its PTB-XL
 # stratifier on the labels (positive = 1), age bins and sex of the images a data manifest keeps, so their prevalence
@@ -70,6 +72,25 @@ def read_brax_labels(path: str) -> pd.DataFrame:
     return raw[CHEXBERT_LABELS].astype(float).set_axis(_image_ids(raw["PngPath"]).rename("image_id"))
 
 
+def read_brax_study_labels(path: str) -> pd.DataFrame:
+    """
+    the spreadsheet's raw labels per study, a data manifest label set reader (`_manifest_labels`) for pretraining
+    manifests, whose label sets are keyed by study. the labels are the study report's, repeated on each of its images
+    :param path: full path to the release's METADATA_FILE
+    :returns: one row per study (study_id index, the study directory as in `read_brax_images`), `CHEXBERT_LABELS`
+        columns: 1 / 0 / -1 uncertain / NaN not mentioned
+    """
+    raw = pd.read_csv(path, index_col=0, dtype={"PngPath": str})
+    labels = raw[CHEXBERT_LABELS].astype(float).set_axis(raw["PngPath"].str.split("/").str[2].rename("study_id"))
+    differ = labels.fillna(-9).groupby(level=0).nunique().gt(1).any(axis=1)
+    if differ.any():
+        raise ValueError(
+            f"{path}: {int(differ.sum())} studies have images with different labels, "
+            f"e.g. {list(differ[differ].index[:5])}"
+        )
+    return labels[~labels.index.duplicated()]
+
+
 def read_brax_images(dataset_path: str) -> pd.DataFrame:
     # one row per image of the spreadsheet: image_id, patient_id, study_id, view_raw, view, rel_path, age (int,
     # "85 or more" -> 85), sex
@@ -115,3 +136,18 @@ def derive_brax_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_
         raise ValueError(f"a label has no positive in some split:\n{per_split}")
     images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images
+
+
+def derive_brax_pretrain_images(dataset_path: str, *, views: Sequence[VIEW_T], min_short_edge: int) -> pd.DataFrame:
+    """
+    the images of a pretraining data manifest: every spreadsheet image of the views with a short edge >=
+    min_short_edge (PNG headers), all in train (BRAX has no official split), no training subsets
+    :returns: one row per image, the data manifest's DATA_COLUMNS
+    """
+    images = read_brax_images(dataset_path)
+    images = images[images["view"].isin(views)].reset_index(drop=True)
+    images["width"], images["height"] = read_image_sizes(
+        [str(Path(dataset_path) / p) for p in images["rel_path"]], desc="Reading brax image sizes"
+    )
+    images = images[images[["width", "height"]].min(axis=1) >= min_short_edge].reset_index(drop=True)
+    return images.assign(split="train", train_subset=pd.NA)

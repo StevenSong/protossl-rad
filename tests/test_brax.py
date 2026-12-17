@@ -11,6 +11,7 @@ from protossl_rad.datasets.cxr._brax_dataset import (
     derive_brax_images,
     read_brax_images,
     read_brax_labels,
+    read_brax_study_labels,
 )
 from protossl_rad.datasets.cxr._splits import age_bin, nested_train_subsets, pool_rare_strata, stratify_groups
 
@@ -50,8 +51,29 @@ def brax_root(tmp_path):
     return str(tmp_path)
 
 
-def test_brax_is_downstream_only():
-    assert "brax" in DOWNSTREAM_DATASETS and "brax" not in PRETRAIN_DATASETS
+def test_brax_roles():
+    # downstream for models pretrained without it, a pretraining source of recipe pretrain-nih-brax
+    assert "brax" in DOWNSTREAM_DATASETS and "brax" in PRETRAIN_DATASETS
+
+
+def test_read_brax_study_labels(brax_root):
+    path = f"{brax_root}/{METADATA_FILE}"
+    labels = read_brax_study_labels(path)
+    # one row per study (= patient here), the labels of each of its images
+    assert labels.index.name == "study_id" and labels.index.is_unique and len(labels) == N_PATIENTS
+    assert list(labels.columns) == CHEXBERT_LABELS
+    images = read_brax_images(brax_root)
+    per_image = read_brax_labels(path).loc[images["image_id"]].set_axis(images.index)
+    pd.testing.assert_frame_equal(
+        labels.loc[images["study_id"]].reset_index(drop=True), per_image.reset_index(drop=True), check_names=False
+    )
+    assert labels.loc["Study_0", "Cardiomegaly"] == 1 and np.isnan(labels.loc["Study_3", "Cardiomegaly"])
+    # images of one study with different labels: not a study's labels
+    raw = pd.read_csv(path, index_col=0)
+    raw.loc[1, "Cardiomegaly"] = 0.0  # the second image of Study_0
+    raw.to_csv(path)
+    with pytest.raises(ValueError, match="1 studies have images with different labels"):
+        read_brax_study_labels(path)
 
 
 def test_read_brax_images(brax_root):
@@ -82,6 +104,17 @@ def test_derive_brax_images(brax_root, monkeypatch):
         assert len(subset) == size and (positives.loc[subset.index].sum() > 0).all()
     with pytest.raises(ValueError, match="no positive"):  # every image below the size
         derive_brax_images(brax_root, views=("frontal",), min_short_edge=21)
+
+
+def test_image_sizes_past_the_pil_pixel_limit(brax_root, monkeypatch):
+    # sizes come from the headers, so an image above PIL's decompression bomb limit is measured (to be filtered), and
+    # the limit is restored after
+    from protossl_rad.datasets._utils import read_image_sizes
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)  # the 24 x 20 images are > 2 x the limit
+    rel = read_brax_images(brax_root)["rel_path"][:3]
+    assert read_image_sizes([f"{brax_root}/{p}" for p in rel]) == ([24] * 3, [20] * 3)
+    assert Image.MAX_IMAGE_PIXELS == 100
 
 
 def test_age_bins_as_protossl():

@@ -281,15 +281,16 @@ def test_encoding_coding_must_match(tmp_path):
 
 
 def test_downstream_manifest_lists_only_downstream_datasets(tmp_path, monkeypatch):
-    brax = [dict(r, dataset="brax") for r in MIMIC]
-    write_manifest(tmp_path / "brax", brax, role="downstream", label_sets={})
-    assert open_data_manifest(str(tmp_path / "brax")).datasets == ["brax"]
-    write_manifest(tmp_path / "pre", brax, role="pretrain", label_sets={})
+    # VinDr-CXR is downstream only (BRAX and ChestX-ray14 are in both roles)
+    vindr = [dict(r, dataset="vindr-cxr") for r in MIMIC]
+    write_manifest(tmp_path / "vindr", vindr, role="downstream", label_sets={})
+    assert open_data_manifest(str(tmp_path / "vindr")).datasets == ["vindr-cxr"]
+    write_manifest(tmp_path / "pre", vindr, role="pretrain", label_sets={})
     with pytest.raises(ValueError, match="a pretrain manifest can't list"):
         open_data_manifest(str(tmp_path / "pre"))
     monkeypatch.setattr(_data_manifest, "DOWNSTREAM_DATASETS", [])
     with pytest.raises(ValueError, match="a downstream manifest can't list"):
-        open_data_manifest(str(tmp_path / "brax"))
+        open_data_manifest(str(tmp_path / "vindr"))
 
 
 def load(manifest, name="mimic-cxr", split="train", **kwargs):

@@ -81,10 +81,16 @@ def read_image_sizes(
     desc: str = "Reading image sizes",
     num_threads: int = 64,
 ) -> tuple[list[int], list[int]]:
-    # (widths, heights) of the given image files, header reads are I/O bound so threads are enough
-    with ThreadPool(num_threads) as pool:
-        sizes = pool.imap(_read_image_size, paths, chunksize=64)
-        sizes = list(tqdm(sizes, total=len(paths), desc=desc))
+    # (widths, heights) of the given image files, header reads are I/O bound so threads are enough. PIL's decompression
+    # bomb check is off meanwhile: nothing is decoded, and an oversized file (e.g. BRAX's 1024 x 237,894 strips) must be
+    # measured to be filtered out
+    limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None
+    try:
+        with ThreadPool(num_threads) as pool:
+            sizes = pool.imap(_read_image_size, paths, chunksize=64)
+            sizes = list(tqdm(sizes, total=len(paths), desc=desc))
+    finally:
+        Image.MAX_IMAGE_PIXELS = limit
     widths, heights = zip(*sizes) if sizes else ((), ())
     return list(widths), list(heights)
 
