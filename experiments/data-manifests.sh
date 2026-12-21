@@ -12,9 +12,10 @@
 # mcrn-v1's datasets plus every BRAX image (all train, BRAX leaves downstream), every view (frontal, lateral, other)
 # in every split, the report filter kept; label set intersection10 with BRAX's spreadsheet labels per study.
 # mcrnb-frontal-v1 (recipe pretrain-nih-brax-frontal) is mcrnb-v1's images tagged frontal, in every split (lateral and
-# other left out, BRAX's untagged images included), for a frontal-only MCRNB round. The four pretrain manifests build
-# and verify on kg35-nvl03, which has CheXpert+'s and ReXGradient's parsed metadata cached. A manifest is never
-# overwritten: one that exists is skipped, so this only submits the ones not built yet.
+# other left out, BRAX's untagged images included), for a frontal-only MCRNB round. mcr-v2, mcrn-v1 and mcrnb-v1 were
+# pinned to kg35-nvl03 when only it had CheXpert+'s and ReXGradient's parsed metadata cached; every node has it now
+# (and a node without it builds it, slowly), so mcrnb-frontal-v1 isn't pinned. A manifest is never overwritten: one
+# that exists is skipped, so this only submits the ones not built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +43,7 @@ manifest mcrn-v1 pretrain-nih "$REPORT_LABELS" "$PRETRAIN --dataset chestx-ray14
 manifest mcrnb-v1 pretrain-nih-brax "$REPORT_LABELS" \
   "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14 --dataset brax $CXR/brax" -w kg35-nvl03
 manifest mcrnb-frontal-v1 pretrain-nih-brax-frontal "$REPORT_LABELS" \
-  "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14 --dataset brax $CXR/brax" -w kg35-nvl03
+  "$PRETRAIN --dataset chestx-ray14 $CXR/chestx-ray14 --dataset brax $CXR/brax"
 manifest brax-v1 brax "" "--dataset brax $CXR/brax"
 manifest google-four-findings-v2 google-four-findings "" "--dataset chestx-ray14 $CXR/chestx-ray14"
 manifest vindr-v2 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"

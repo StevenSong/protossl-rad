@@ -376,7 +376,8 @@ redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), 
 commits.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
-headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.
+headers), cached on every node; a node without it builds it, which reads every PNG header. It prints `provenance.json`'s
+sha256, the manifest's identity, which runs record.
 
 `build_data_manifest verify <manifest> --dataset ...` checks a manifest from any later commit. It:
 
