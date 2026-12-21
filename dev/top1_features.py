@@ -43,6 +43,17 @@ MODELS = {
     "screen-projector-24559": (DINO + "protossl-mcr-screen-projector/learn-prototypes/v3-32830/protossl_export.pth", {}),
     "screen-usage-1-24559": (DINO + "protossl-mcr-screen-usage-1/learn-prototypes/v3-32828/protossl_export.pth", {}),
 }
+# trajectories at matched epochs (full passes over each manifest; exports every 2 epochs, iteration = epoch x its/epoch - 1):
+# ProtoSSL MCRNB v2-33744 (mcrnb-v1, batch 640, 1,295 its/epoch, 100 epochs; ep066 = the val-selected checkpoint, already
+# extracted by the 12-20 decomposition) and ProtoSSL MCRN v1-33107 (mcrn-v1 frontal only, batch 320, 1,885 its/epoch, 50)
+for _ep in (2, 4, 6, 10, 16, 24, 34, 50, 80):
+    MODELS[f"protossl-mcrnb-ep{_ep:03d}"] = (
+        DINO + f"protossl-mcrnb/trajectory-exports/v2-33744/protossl_export_training_{_ep * 1295 - 1}.pth", {})
+MODELS["protossl-mcrnb-ep100"] = (DINO + "protossl-mcrnb/learn-prototypes/v2-33744/protossl_export.pth", {})
+for _ep in (2, 4, 6, 10, 16, 24, 34):
+    MODELS[f"protossl-mcrn-ep{_ep:03d}"] = (
+        DINO + f"protossl-mcrn/trajectory-exports/v1-33107/protossl_export_training_{_ep * 1885 - 1}.pth", {})
+MODELS["protossl-mcrn-ep050"] = (DINO + "protossl-mcrn/learn-prototypes/v1-33107/protossl_export.pth", {})
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
