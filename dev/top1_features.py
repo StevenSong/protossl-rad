@@ -1,0 +1,173 @@
+"""Dev diagnostic (branch dev/top1-features, not a stage run): PadChest (padchest-v3) and VinDr (vindr-v3) features of
+the MCR-era and usage-screen banks, for the top-1 prototype / interaction / readout tests (slicing vs salience: are a
+bank's single prototypes cohesive for scanner / sex rather than findings, and is it the usage term?). Submitted by
+experiments/top1-features.sh, one GPU.
+
+Per model, image set and split (train / val / test): final-norm CLS and mean patch token after block 12 (fp16), each
+bank's image activations (latent; SupProto MCR also its push), image keys, source ids, the overlap and non-overlap
+labels. Same transform and bank call as decompose.py of the 12-20 overlap-gap decomposition (CLS subtracted from the
+patch tokens, chunk 256, bf16 autocast).
+
+Writes to node-local disk, then copies each file once at the end to OUT (atomic rename); a file already in OUT is
+skipped, so a rerun only does what is missing. OUT/meta.json records the commit and each export's realpath + sha256.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+
+import torch
+from torch.utils.data import DataLoader
+
+from protossl_rad.downstream import preprocessing_transform
+from protossl_rad.models import load_pretrained
+from protossl_rad.prototypes import subtract_cls
+from protossl_rad.trainer import Data, parse_args as trainer_args
+
+OUT = "/shared/gpudata/songs1/protossl-rad-shared/dev/2026-12-21-top1-features"
+M = "/shared/gpudata/songs1/protossl-rad-shared/data-manifests/"
+RUNS = "/shared/gpudata/songs1/protossl-rad-shared/runs/seed0/pretrain/"
+DINO = "/shared/gpudata/songs1/protossl-dino-shared/runs/seed0/pretrain/"
+# model -> (export: backbone + latent bank, {extra bank name: export on the same backbone})
+MODELS = {
+    "protossl-mcr": (DINO + "protossl-mcr/learn-prototypes/v2-31982/protossl_export.pth", {}),
+    "pclr-mcr": (DINO + "protossl-mcr-pclr/learn-prototypes/v1-32212/protossl_export.pth", {}),
+    "supproto-mcr": (RUNS + "supproto-mcr/learn-prototypes-supervised/v1-31564/protossl_export.pth",
+                     {"pushed": RUNS + "supproto-mcr/project-prototypes-supervised/v1-31735/protossl_export.pth"}),
+    # 12-14 usage screen (mcr-v2, bank -> projector, per-source SK on the projector), usage term weight 0 / 0.1 / 1
+    "screen-projector-9209": (DINO + "protossl-mcr-screen-projector/learn-prototypes/v1-32620/protossl_export.pth", {}),
+    "screen-usage-0.1-9209": (DINO + "protossl-mcr-screen-usage-0.1/learn-prototypes/v1-32622/protossl_export.pth", {}),
+    "screen-usage-1-9209": (DINO + "protossl-mcr-screen-usage-1/learn-prototypes/v1-32624/protossl_export.pth", {}),
+    "screen-projector-24559": (DINO + "protossl-mcr-screen-projector/learn-prototypes/v3-32830/protossl_export.pth", {}),
+    "screen-usage-1-24559": (DINO + "protossl-mcr-screen-usage-1/learn-prototypes/v3-32828/protossl_export.pth", {}),
+}
+# image set -> (manifest, dataset, root, label sets)
+IMAGE_SETS = {
+    "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
+    "vindr": (M + "vindr-v3", "vindr-cxr", "/opt/gpudata/cxr/vindr-cxr", ["vindr-overlap", "vindr-non-overlap"]),
+}
+PARTS = ("train", "val", "test")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 24), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def load(model):
+    path, extra = MODELS[model]
+    vit, bank, info = load_pretrained(path, chunk_size=256)
+    banks = {"bank": bank}
+    for name, p in extra.items():
+        v2, b2, info2 = load_pretrained(p, chunk_size=256)
+        sd1, sd2 = vit.state_dict(), v2.state_dict()
+        assert sd1.keys() == sd2.keys() and all(torch.equal(sd1[k], sd2[k]) for k in sd1), f"{p}: other backbone"
+        assert info2["preprocessing"] == info["preprocessing"]
+        banks[name] = b2
+    return vit, banks, info["preprocessing"]
+
+
+def final_norm_tokens(vit, x):
+    """final-norm tokens after the last block, (B, 1 + patches, D); as decompose.py's layer_features at block 12"""
+    _, _, h, w = x.shape
+    x = vit.patch_embed(x)
+    x = torch.cat((vit.cls_token.expand(x.shape[0], -1, -1), x), dim=1)
+    x = x + vit.interpolate_pos_encoding(x.shape[1] - 1, h, w, x.dtype)
+    for block in vit.blocks:
+        x = block(x)
+    return vit.norm(x)
+
+
+@torch.no_grad()
+def extract_part(vit, banks, ds, device, args):
+    out = {"cls12": [], "mean12": [], **{name: [] for name in banks}}
+    loader = DataLoader(ds, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=device.type == "cuda")
+    for i, batch in enumerate(loader):
+        if args.max_batches is not None and i >= args.max_batches:
+            break
+        x = batch["image"].to(device, non_blocking=True)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            xn = final_norm_tokens(vit, x)
+        xn = xn.float()
+        out["cls12"].append(xn[:, 0].half().cpu())
+        out["mean12"].append(xn[:, 1:].mean(1).half().cpu())
+        grid = (x.shape[-2] // vit.patch_size, x.shape[-1] // vit.patch_size)
+        for name, bank in banks.items():
+            out[name].append(bank(subtract_cls(xn[:, 0], xn[:, 1:]), grid).activations.float().cpu())
+    return {k: torch.cat(v) for k, v in out.items()}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--models", nargs="+", default=list(MODELS))
+    p.add_argument("--sets", nargs="+", default=list(IMAGE_SETS))
+    p.add_argument("--out", default=OUT)
+    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--num-workers", type=int, default=max(1, int(os.environ.get("SLURM_CPUS_PER_TASK", 8)) - 2))
+    p.add_argument("--max-batches", type=int, help="smoke: batches per split")
+    args = p.parse_args()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")  # cpu: smoke only
+    run_root = os.environ.get("PROTOSSL_RAD_RUN_ROOT", os.path.expanduser("~/protossl-rad-run"))
+    stage = os.path.join(run_root, "dev", "top1-features", os.environ.get("SLURM_JOB_ID", "local"))
+    os.makedirs(stage, exist_ok=True)
+    datas = {name: {ls: Data(trainer_args(["--pipeline-stage", "compute-embeddings", "--output-dir", stage,
+                                            "--pretrained-weights", "unused", "--data-manifest", manifest,
+                                            "--labels", ls, "--dataset", dataset, root]))
+                    for ls in label_sets}
+             for name, (manifest, dataset, root, label_sets) in IMAGE_SETS.items() if name in args.sets}
+    meta = {"commit": os.environ.get("PROTOSSL_RAD_COMMIT"), "job": os.environ.get("SLURM_JOB_ID"),
+            "max_batches": args.max_batches, "exports": {}}
+    done = []
+    for model in args.models:
+        todo = [n for n in datas if not os.path.exists(os.path.join(args.out, f"{model}--{n}.pt"))]
+        if not todo:
+            continue
+        path, extra = MODELS[model]
+        meta["exports"][model] = {k: {"path": os.path.realpath(q), "sha256": sha256(q)}
+                                  for k, q in [("bank", path), *extra.items()]}
+        vit, banks, prep = load(model)
+        vit.to(device).eval()
+        for b in banks.values():
+            b.to(device)
+        tf = preprocessing_transform(prep)
+        for name in todo:
+            by_ls = datas[name]
+            first = next(iter(by_ls.values()))
+            feats = {}
+            for part in PARTS:
+                ds = first.split(part, tf)
+                f = extract_part(vit, banks, ds, device, args)
+                n = len(f["cls12"])
+                f["source_ids"] = Data.source_ids(ds)[:n]
+                f["image_keys"] = Data.image_keys(ds)[:n]
+                for ls, data in by_ls.items():
+                    f[f"labels:{ls}"] = Data.labels(data.split(part, None))[:n]
+                feats[part] = f
+                print(f"{model} {name} {part}: {n}", flush=True)
+            feats["label_names"] = {ls: d.label_names for ls, d in by_ls.items()}
+            local = os.path.join(stage, f"{model}--{name}.pt")
+            torch.save(feats, local)
+            done.append(local)
+        del vit, banks
+        torch.cuda.empty_cache()
+    # publish: one copy per file, atomic rename
+    os.makedirs(args.out, exist_ok=True)
+    for local in done:
+        dest = os.path.join(args.out, os.path.basename(local))
+        shutil.copyfile(local, dest + ".tmp")
+        os.replace(dest + ".tmp", dest)
+        print("published", dest, flush=True)
+    meta_path = os.path.join(args.out, f"meta-{meta['job']}.json")
+    with open(meta_path + ".tmp", "w") as fh:
+        json.dump(meta, fh, indent=1)
+    os.replace(meta_path + ".tmp", meta_path)
+    shutil.rmtree(stage)
+
+
+if __name__ == "__main__":
+    main()
