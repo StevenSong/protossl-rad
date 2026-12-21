@@ -17,7 +17,7 @@ Every pipeline uses manifests:
 The two MCR arms see the same images, so they differ only in their objective. The MCRN arms (ProtoSSL MCRN and
 SupProto MCRN) do the same on `mcrn-v1`: mcr-v2's images plus NIH ChestX-ray14, with SupProto MCRN on the label set
 `intersection10`. The MCRNB arms use `mcrnb-v1`: mcrn-v1's datasets plus BRAX, with every view, on the same label
-set.
+set. `mcrnb-frontal-v1` is mcrnb-v1's images tagged frontal, for a frontal-only MCRNB round.
 
 A manifest is a directory under `/shared/gpudata/songs1/protossl-rad-shared/data-manifests/<name>/`. Once built, it
 is never changed. A new derivation gets a new name (`mcr-v3`, `brax-v2`, ...).
@@ -80,6 +80,7 @@ label sets of one manifest.
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `pretrain-nih` | pretrain | `pretrain`'s images plus every frontal ChestX-ray14 image with short edge ≥ 518 px, all in train | `intersection10`: the 10 CheXbert labels ChestX-ray14's own labels cover; LaB-RAG's export for the three, ChestX-ray14's `Finding Labels` mapped onto them |
 | `pretrain-nih-brax` | pretrain | `pretrain-nih`'s datasets plus every BRAX image of its spreadsheet, all in train; every view (frontal, lateral, other) in every split, short edge ≥ 518 px, long / short edge ≤ 5, studies with a report label | `intersection10`, BRAX's labels its spreadsheet's CheXpert labeller labels per study |
+| `pretrain-nih-brax-frontal` | pretrain | `pretrain-nih-brax`'s images tagged frontal, in every split: lateral and other left out | `intersection10`, as `pretrain-nih-brax` |
 | `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`: the release spreadsheet's labels |
 | `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
 | `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
@@ -204,6 +205,23 @@ CheXpert+, MIMIC-CXR and ReXGradient reach 4.38, and ChestX-ray14 is all square,
 (the PA ones) are in brax-v1 / brax-v2, which stay as built.
 
 BRAX leaves downstream for MCRNB models: the downstream sets are VinDr-CXR and PadChest.
+
+### pretrain-nih-brax-frontal: MCRNB, frontal only
+
+`mcrnb-frontal-v1` keeps only the images of `mcrnb-v1` tagged frontal (`view == frontal`), in every split. It is for
+a frontal-only MCRNB round: in mcrnb-v1 the view mix differs a lot between sources (ChestX-ray14 has no laterals,
+MIMIC-CXR's train is a third lateral). Everything else follows `pretrain-nih-brax`: the same datasets in the
+same order, the report filter, the size and aspect rules and the label set. So its `data.csv` is mcrnb-v1's rows with
+`view == frontal`, byte for byte.
+
+Every image with view other is left out. In train, that is BRAX's 11,256 (11,251 untagged, 5 decubitus or oblique),
+ReXGradient's 1,368 and MIMIC-CXR's 32. BRAX's untagged images aren't recovered. Its PhysioNet page says frontal and
+lateral can share a series, and no upstream loader recovers them. Their DICOM headers give a view for about half of
+them, by a rule that can't be checked against tagged images. That would add about 2,300 frontals (0.4%).
+
+Counts in train: 622,482 images (mcrn-v1's 603,176 plus BRAX's 19,306), against mcrnb-v1's 828,501. BRAX keeps
+19,306 of its 40,952 images (PA 13,958, AP 5,347, AP LLD 1). Its share of the training images drops from 4.9% to 3.1%,
+and ChestX-ray14's rises from 13.5% to 18.0%.
 
 ### brax
 
@@ -349,12 +367,13 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
    checksums of every file
 5. makes the files read-only and publishes the directory with a single rename
 
-It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
-so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1, brax-v1,
-google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each followed by a verify job, and
-skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels),
-which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3 redefine the label sets
-of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build commits.
+It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
+the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1,
+mcrnb-frontal-v1, brax-v1, google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each
+followed by a verify job, and skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same
+images, splits and labels), which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3
+redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build
+commits.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.

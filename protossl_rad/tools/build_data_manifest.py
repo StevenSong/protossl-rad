@@ -21,6 +21,9 @@ recipes:
                         train, and every view (frontal, lateral, other) in every split, long / short edge <= 5,
                         the report filter kept; label set intersection10, BRAX's labels its spreadsheet's CheXpert
                         labeller labels per study
+  pretrain-nih-brax-frontal
+                        the pretrain-nih-brax recipe with only the images tagged frontal, in every split (lateral and
+                        other left out: BRAX's untagged images, ReXGradient's and MIMIC-CXR's other)
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
                         nested training subsets over exactly these; label sets brax-overlap and brax-non-overlap = the
                         release spreadsheet's labels
@@ -374,6 +377,16 @@ class PretrainNihBraxRecipe(PretrainNihRecipe):
         return Derived(table=table, label_sets=derived.label_sets, rules=rules)
 
 
+class PretrainNihBraxFrontalRecipe(PretrainNihBraxRecipe):
+    # recipe pretrain-nih-brax with only the images tagged frontal, in every split: lateral and other left out (BRAX's
+    # untagged images, a frontal / lateral mix, aren't recovered); the same rules otherwise
+    name = "pretrain-nih-brax-frontal"
+
+    @property
+    def views(self) -> tuple[str, ...]:
+        return PRETRAIN_VIEWS
+
+
 class DownstreamRecipe:
     # one downstream dataset, its labels in files under its root, nothing copied
     role = "downstream"
@@ -624,6 +637,7 @@ RECIPES = {
     "pretrain": PretrainRecipe(),
     "pretrain-nih": PretrainNihRecipe(),
     "pretrain-nih-brax": PretrainNihBraxRecipe(),
+    "pretrain-nih-brax-frontal": PretrainNihBraxFrontalRecipe(),
     "brax": BraxRecipe(),
     "google-four-findings": GoogleFourFindingsRecipe(),
     "vindr": VindrRecipe(),
@@ -788,7 +802,7 @@ if __name__ == "__main__":
                 nargs=2,
                 action="append",
                 metavar=("NAME", "PATH"),
-                help="recipes pretrain, pretrain-nih and pretrain-nih-brax: dataset name and full path to its "
+                help="pretrain recipes: dataset name and full path to its "
                 "directory of the report label export, for every --dataset with reports",
             )
             p.add_argument("--out", required=True, help="data manifest directory to create, must not exist")
