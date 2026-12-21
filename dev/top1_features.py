@@ -8,6 +8,10 @@ bank's image activations (latent; SupProto MCR also its push), image keys, sourc
 labels. Same transform and bank call as decompose.py of the 12-20 overlap-gap decomposition (CLS subtracted from the
 patch tokens, chunk 256, bf16 autocast).
 
+Bank-free models (DINOv2 MCRNB, the bank-vs-regime control): a plain backbone state dict, read with REFERENCE's ViT config
+and preprocessing (the CXR mean / std it trained with); where a teacher checkpoint is given, also "head" = its DINO
+head's L2-normalized bottleneck of the CLS token (as decompose.py does for RAD-DINO's released head).
+
 Writes to node-local disk, then copies each file once at the end to OUT (atomic rename); a file already in OUT is
 skipped, so a rerun only does what is missing. OUT/meta.json records the commit and each export's realpath + sha256.
 """
@@ -22,7 +26,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from protossl_rad.downstream import preprocessing_transform
-from protossl_rad.models import load_pretrained
+from protossl_rad.models import VisionTransformer, load_pretrained
 from protossl_rad.prototypes import subtract_cls
 from protossl_rad.trainer import Data, parse_args as trainer_args
 
@@ -54,6 +58,14 @@ for _ep in (2, 4, 6, 10, 16, 24, 34):
     MODELS[f"protossl-mcrn-ep{_ep:03d}"] = (
         DINO + f"protossl-mcrn/trajectory-exports/v1-33107/protossl_export_training_{_ep * 1885 - 1}.pth", {})
 MODELS["protossl-mcrn-ep050"] = (DINO + "protossl-mcrn/learn-prototypes/v1-33107/protossl_export.pth", {})
+# DINOv2 MCRNB v1-34054: ProtoSSL MCRNB v2-33744's recipe with the bank off (DINO + iBOT heads), same exports schedule;
+# trajectory exports are plain backbones, the final also has the teacher with its DINO head
+REFERENCE = DINO + "protossl-mcrnb/learn-prototypes/v2-33744/protossl_export.pth"
+for _ep in (2, 4, 6, 10, 16, 24, 34, 50, 66, 80):
+    MODELS[f"dinov2-mcrnb-ep{_ep:03d}"] = (
+        DINO + f"dinov2-mcrnb/trajectory-exports/v1-34054/backbone_training_{_ep * 1295 - 1}.pth", {})
+MODELS["dinov2-mcrnb-ep100"] = (DINO + "dinov2-mcrnb/learn-backbone/v1-34054/backbone.pth",
+                                {"head": DINO + "dinov2-mcrnb/learn-backbone/v1-34054/teacher_checkpoint.pth"})
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
@@ -70,8 +82,36 @@ def sha256(path):
     return h.hexdigest()
 
 
+def dino_head(teacher_checkpoint):
+    """DINOHead MLP (Linear-GELU-Linear-GELU-Linear) -> L2-normalized bottleneck, the last layer's input"""
+    t = torch.load(teacher_checkpoint, map_location="cpu", weights_only=False, mmap=True)["teacher"]
+    sd = {k[len("dino_head."):]: v.float() for k, v in t.items() if k.startswith("dino_head.mlp.")}
+    assert sorted(sd) == [f"mlp.{i}.{w}" for i in (0, 2, 4) for w in ("bias", "weight")], sorted(sd)
+    mlp = torch.nn.Sequential(torch.nn.Linear(*sd["mlp.0.weight"].shape[::-1]), torch.nn.GELU(),
+                              torch.nn.Linear(*sd["mlp.2.weight"].shape[::-1]), torch.nn.GELU(),
+                              torch.nn.Linear(*sd["mlp.4.weight"].shape[::-1]))
+    mlp.load_state_dict({k[len("mlp."):]: v for k, v in sd.items()}, strict=True)
+
+    class Head(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = mlp
+
+        def forward(self, x):
+            return torch.nn.functional.normalize(self.mlp(x), dim=-1)
+    return Head()
+
+
 def load(model):
+    """-> backbone, {bank name: bank}, head or None, preprocessing"""
     path, extra = MODELS[model]
+    obj = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    if not obj.get("format"):  # plain backbone state dict
+        ref = torch.load(REFERENCE, map_location="cpu", weights_only=False, mmap=True)
+        vit = VisionTransformer(**ref["vit"])
+        vit.load_state_dict(obj, strict=True)
+        head = dino_head(extra["head"]) if "head" in extra else None
+        return vit, {}, head, ref["preprocessing"]
     vit, bank, info = load_pretrained(path, chunk_size=256)
     banks = {"bank": bank}
     for name, p in extra.items():
@@ -80,7 +120,7 @@ def load(model):
         assert sd1.keys() == sd2.keys() and all(torch.equal(sd1[k], sd2[k]) for k in sd1), f"{p}: other backbone"
         assert info2["preprocessing"] == info["preprocessing"]
         banks[name] = b2
-    return vit, banks, info["preprocessing"]
+    return vit, banks, None, info["preprocessing"]
 
 
 def final_norm_tokens(vit, x):
@@ -95,8 +135,8 @@ def final_norm_tokens(vit, x):
 
 
 @torch.no_grad()
-def extract_part(vit, banks, ds, device, args):
-    out = {"cls12": [], "mean12": [], **{name: [] for name in banks}}
+def extract_part(vit, banks, head, ds, device, args):
+    out = {"cls12": [], "mean12": [], **{name: [] for name in banks}, "head": []}
     loader = DataLoader(ds, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=device.type == "cuda")
     for i, batch in enumerate(loader):
         if args.max_batches is not None and i >= args.max_batches:
@@ -110,7 +150,9 @@ def extract_part(vit, banks, ds, device, args):
         grid = (x.shape[-2] // vit.patch_size, x.shape[-1] // vit.patch_size)
         for name, bank in banks.items():
             out[name].append(bank(subtract_cls(xn[:, 0], xn[:, 1:]), grid).activations.float().cpu())
-    return {k: torch.cat(v) for k, v in out.items()}
+        if head is not None:
+            out["head"].append(head(xn[:, 0]).half().cpu())
+    return {k: torch.cat(v) for k, v in out.items() if v}
 
 
 def main():
@@ -140,11 +182,13 @@ def main():
             continue
         path, extra = MODELS[model]
         meta["exports"][model] = {k: {"path": os.path.realpath(q), "sha256": sha256(q)}
-                                  for k, q in [("bank", path), *extra.items()]}
-        vit, banks, prep = load(model)
+                                  for k, q in [("export", path), *extra.items()]}
+        vit, banks, head, prep = load(model)
         vit.to(device).eval()
         for b in banks.values():
             b.to(device)
+        if head is not None:
+            head.to(device).eval()
         tf = preprocessing_transform(prep)
         for name in todo:
             by_ls = datas[name]
@@ -152,7 +196,7 @@ def main():
             feats = {}
             for part in PARTS:
                 ds = first.split(part, tf)
-                f = extract_part(vit, banks, ds, device, args)
+                f = extract_part(vit, banks, head, ds, device, args)
                 n = len(f["cls12"])
                 f["source_ids"] = Data.source_ids(ds)[:n]
                 f["image_keys"] = Data.image_keys(ds)[:n]
@@ -164,7 +208,7 @@ def main():
             local = os.path.join(stage, f"{model}--{name}.pt")
             torch.save(feats, local)
             done.append(local)
-        del vit, banks
+        del vit, banks, head
         torch.cuda.empty_cache()
     # publish: one copy per file, atomic rename
     os.makedirs(args.out, exist_ok=True)
