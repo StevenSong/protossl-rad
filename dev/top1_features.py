@@ -61,11 +61,18 @@ MODELS["protossl-mcrn-ep050"] = (DINO + "protossl-mcrn/learn-prototypes/v1-33107
 # DINOv2 MCRNB v1-34054: ProtoSSL MCRNB v2-33744's recipe with the bank off (DINO + iBOT heads), same exports schedule;
 # trajectory exports are plain backbones, the final also has the teacher with its DINO head
 REFERENCE = DINO + "protossl-mcrnb/learn-prototypes/v2-33744/protossl_export.pth"
-for _ep in (2, 4, 6, 10, 16, 24, 34, 50, 66, 80):
+for _ep in (2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 34, 50, 66, 80):
     MODELS[f"dinov2-mcrnb-ep{_ep:03d}"] = (
         DINO + f"dinov2-mcrnb/trajectory-exports/v1-34054/backbone_training_{_ep * 1295 - 1}.pth", {})
 MODELS["dinov2-mcrnb-ep100"] = (DINO + "dinov2-mcrnb/learn-backbone/v1-34054/backbone.pth",
                                 {"head": DINO + "dinov2-mcrnb/learn-backbone/v1-34054/teacher_checkpoint.pth"})
+# the four 20-epoch DINOv2 MCRNB arms (mcrnb-frontal-v1, batch 640, 973 its/epoch; one recipe change each against base),
+# plain backbones every 2 epochs; ep020 = the run's final. Their per-epoch DINO heads are applied on CPU to cls12
+SCREEN_ARMS = {"base": "v1-34068", "centering": "v1-34069", "momentum": "v1-34070", "lr": "v1-34071"}
+for _arm, _v in SCREEN_ARMS.items():
+    for _ep in range(2, 21, 2):
+        MODELS[f"dinov2-mcrnb-screen-{_arm}-ep{_ep:03d}"] = (
+            DINO + f"dinov2-mcrnb-screen-{_arm}/trajectory-exports/{_v}/backbone_training_{_ep * 973 - 1}.pth", {})
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
