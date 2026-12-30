@@ -73,6 +73,16 @@ for _arm, _v in SCREEN_ARMS.items():
     for _ep in range(2, 21, 2):
         MODELS[f"dinov2-mcrnb-screen-{_arm}-ep{_ep:03d}"] = (
             DINO + f"dinov2-mcrnb-screen-{_arm}/trajectory-exports/{_v}/backbone_training_{_ep * 973 - 1}.pth", {})
+# ProtoSSL MCRNB with complete short schedules (mcrnb-frontal-v1, batch 640, 973 its/epoch; otherwise v2-33744's recipe):
+# run A = 20 epochs at teacher momentum 0.992, B = 20 at 0.998, C = 10 at 0.992 (is B only less training?). Every 2 epochs;
+# the last epoch is the run's published bank (same tensors as its last trajectory export)
+SHORT_RUNS = {"20ep-m0.992": ("v1-34104", 20), "20ep-m0.998": ("v1-34106", 20), "10ep-m0.992": ("v1-34108", 10)}
+for _run, (_v, _last) in SHORT_RUNS.items():
+    _dir = DINO + f"protossl-mcrnb-frontal-{_run}/"
+    for _ep in range(2, _last, 2):
+        MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_ep:03d}"] = (
+            _dir + f"trajectory-exports/{_v}/protossl_export_training_{_ep * 973 - 1}.pth", {})
+    MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_last:03d}"] = (_dir + f"learn-prototypes/{_v}/protossl_export.pth", {})
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
