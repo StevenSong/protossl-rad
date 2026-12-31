@@ -6,17 +6,23 @@ experiments/top1-features.sh, one GPU.
 Per model, image set and split (train / val / test): final-norm CLS and mean patch token after block 12 (fp16), each
 bank's image activations (latent; SupProto MCR also its push), image keys, source ids, the overlap and non-overlap
 labels. Same transform and bank call as decompose.py of the 12-20 overlap-gap decomposition (CLS subtracted from the
-patch tokens, chunk 256, bf16 autocast).
+patch tokens, chunk 256, bf16 autocast; the rotated-bank control in fp32).
 
 Bank-free models (DINOv2 MCRNB, the bank-vs-regime control): a plain backbone state dict, read with REFERENCE's ViT config
 and preprocessing (the CXR mean / std it trained with); where a teacher checkpoint is given, also "head" = its DINO
 head's L2-normalized bottleneck of the CLS token (as decompose.py does for RAD-DINO's released head).
+
+Rotated-bank control (models in ROTATED): the trained bank plus the same bank under ROTATIONS random rotations
+("rotated-<seed>"), on the same backbone, i.e. what prototypes read off these tokens without having been trained on them.
+In fp32: bf16 changes which patches a prototype matches when neighbouring patch tokens are nearly unrelated (B) but hardly
+when they are smooth (B without the token KoLeo), so comparing those two at bf16 alone would favour the smooth one.
 
 Writes to node-local disk, then copies each file once at the end to OUT (atomic rename); a file already in OUT is
 skipped, so a rerun only does what is missing. OUT/meta.json records the commit and each export's realpath + sha256.
 """
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -83,6 +89,23 @@ for _run, (_v, _last) in SHORT_RUNS.items():
         MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_ep:03d}"] = (
             _dir + f"trajectory-exports/{_v}/protossl_export_training_{_ep * 973 - 1}.pth", {})
     MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_last:03d}"] = (_dir + f"learn-prototypes/{_v}/protossl_export.pth", {})
+# one change each against run B (20 epochs at 0.998), same manifest and length: no token KoLeo (518 px); 224 / 98 px crops;
+# those at batch 1,280 (487 its/epoch, momentum 0.996). Each export's preprocessing sets the image size it is read at
+for _run, (_v, _its) in {"20ep-m0.998-no-token-koleo": ("v1-34118", 973), "20ep-m0.998-224px": ("v1-34122", 973),
+                         "20ep-m0.996-224px-b1280": ("v1-34124", 487)}.items():
+    _dir = DINO + f"protossl-mcrnb-frontal-{_run}/"
+    for _ep in range(2, 20, 2):
+        MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_ep:03d}"] = (
+            _dir + f"trajectory-exports/{_v}/protossl_export_training_{_ep * _its - 1}.pth", {})
+    MODELS[f"protossl-mcrnb-frontal-{_run}-ep020"] = (_dir + f"learn-prototypes/{_v}/protossl_export.pth", {})
+# rotated-bank control of B and of B without the token KoLeo: same exports as their ep020, under their own names because
+# B's ep020 file already exists
+ROTATIONS = 3
+ROTATED = []
+for _run in ("20ep-m0.998", "20ep-m0.998-no-token-koleo"):
+    _name = f"protossl-mcrnb-frontal-{_run}-ep020"
+    MODELS[f"{_name}-rotated"] = MODELS[_name]
+    ROTATED.append(f"{_name}-rotated")
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
@@ -119,6 +142,18 @@ def dino_head(teacher_checkpoint):
     return Head()
 
 
+def rotated(bank, seed):
+    """a copy of the bank with one random rotation (Haar, up to a reflection) applied to all its subprototypes: keeps every
+    cosine between subprototypes, loses their alignment with the tokens"""
+    gen = torch.Generator().manual_seed(seed)
+    q, r = torch.linalg.qr(torch.randn(bank.dim, bank.dim, generator=gen, dtype=torch.float64))
+    q = q * torch.sign(torch.diagonal(r))  # QR alone is not uniform
+    out = copy.deepcopy(bank)
+    with torch.no_grad():
+        out.prototypes.copy_(bank.prototypes.double() @ q)
+    return out
+
+
 def load(model):
     """-> backbone, {bank name: bank}, head or None, preprocessing"""
     path, extra = MODELS[model]
@@ -137,6 +172,8 @@ def load(model):
         assert sd1.keys() == sd2.keys() and all(torch.equal(sd1[k], sd2[k]) for k in sd1), f"{p}: other backbone"
         assert info2["preprocessing"] == info["preprocessing"]
         banks[name] = b2
+    if model in ROTATED:
+        banks.update({f"rotated-{seed}": rotated(bank, seed) for seed in range(ROTATIONS)})
     return vit, banks, None, info["preprocessing"]
 
 
@@ -152,14 +189,14 @@ def final_norm_tokens(vit, x):
 
 
 @torch.no_grad()
-def extract_part(vit, banks, head, ds, device, args):
+def extract_part(vit, banks, head, ds, device, args, bf16=True):
     out = {"cls12": [], "mean12": [], **{name: [] for name in banks}, "head": []}
     loader = DataLoader(ds, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=device.type == "cuda")
     for i, batch in enumerate(loader):
         if args.max_batches is not None and i >= args.max_batches:
             break
         x = batch["image"].to(device, non_blocking=True)
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16 and device.type == "cuda"):
             xn = final_norm_tokens(vit, x)
         xn = xn.float()
         out["cls12"].append(xn[:, 0].half().cpu())
@@ -213,7 +250,7 @@ def main():
             feats = {}
             for part in PARTS:
                 ds = first.split(part, tf)
-                f = extract_part(vit, banks, head, ds, device, args)
+                f = extract_part(vit, banks, head, ds, device, args, bf16=model not in ROTATED)
                 n = len(f["cls12"])
                 f["source_ids"] = Data.source_ids(ds)[:n]
                 f["image_keys"] = Data.image_keys(ds)[:n]
