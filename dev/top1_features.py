@@ -3,7 +3,7 @@ the MCR-era and usage-screen banks, for the top-1 prototype / interaction / read
 bank's single prototypes cohesive for scanner / sex rather than findings, and is it the usage term?). Submitted by
 experiments/top1-features.sh, one GPU.
 
-Per model, image set and split (train / val / test): final-norm CLS and mean patch token after block 12 (fp16), each
+Per model, image set and split (train / val / test, no test for the sets in NO_TEST): final-norm CLS and mean patch token after block 12 (fp16), each
 bank's image activations (latent; SupProto MCR also its push), image keys, source ids, the overlap and non-overlap
 labels. Same transform and bank call as decompose.py of the 12-20 overlap-gap decomposition (CLS subtracted from the
 patch tokens, chunk 256, bf16 autocast; the rotated-bank control in fp32).
@@ -106,21 +106,32 @@ for _crops, _v in {"4x294": "v1-34136", "4x196": "v1-34138"}.items():
 # SupProto MCRNB's val-selected checkpoint, latent bank (the 12-20 decomposition has it in bf16)
 MODELS["supproto-mcrnb-ep038"] = (
     RUNS + "supproto-mcrnb/learn-prototypes-supervised/v1-33746/protossl_export_epoch038.pth", {})
+# SupProto MCRNB = the 20-epoch run on mcrnb-frontal-v1, its final, latent bank
+MODELS["supproto-mcrnb-frontal-20ep-ep020"] = (
+    RUNS + "supproto-mcrnb-frontal-20ep/learn-prototypes-supervised/v1-34159/protossl_export.pth", {})
 # rotated-bank control, fp32: same exports as the models they are named after, under their own names because those models'
 # bf16 files can exist too
 ROTATIONS = 3
 ROTATED = []
 for _name in ("protossl-mcrnb-frontal-20ep-m0.998-ep020", "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-ep020",
               "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x294-ep020",
-              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020", "supproto-mcrnb-ep038"):
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020", "supproto-mcrnb-ep038",
+              "supproto-mcrnb-frontal-20ep-ep020"):
     MODELS[f"{_name}-rotated"] = MODELS[_name]
     ROTATED.append(f"{_name}-rotated")
 # image set -> (manifest, dataset, root, label sets)
 IMAGE_SETS = {
     "padchest": (M + "padchest-v3", "padchest", "/opt/gpudata/cxr/padchest", ["padchest-overlap", "padchest-non-overlap"]),
     "vindr": (M + "vindr-v3", "vindr-cxr", "/opt/gpudata/cxr/vindr-cxr", ["vindr-overlap", "vindr-non-overlap"]),
+    # the semantically non-overlapping pair, only when asked for (--sets)
+    "chexchonet": (M + "chexchonet-v1", "chexchonet", "/opt/gpudata/cxr/chexchonet", ["chexchonet"]),
+    "midrc-sccm-virus": (M + "midrc-sccm-virus-v1", "midrc-sccm-virus", "/opt/gpudata/cxr/midrc-sccm-virus",
+                         ["midrc-sccm-virus"]),
 }
+DEFAULT_SETS = ("padchest", "vindr")
 PARTS = ("train", "val", "test")
+# the sets dev readouts only score on val: their test features aren't made, so nothing can be tuned on them
+NO_TEST = ("chexchonet", "midrc-sccm-virus")
 
 
 def sha256(path):
@@ -221,7 +232,7 @@ def extract_part(vit, banks, head, ds, device, args, bf16=True):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--models", nargs="+", default=list(MODELS))
-    p.add_argument("--sets", nargs="+", default=list(IMAGE_SETS))
+    p.add_argument("--sets", nargs="+", choices=list(IMAGE_SETS), default=list(DEFAULT_SETS))
     p.add_argument("--out", default=OUT)
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--num-workers", type=int, default=max(1, int(os.environ.get("SLURM_CPUS_PER_TASK", 8)) - 2))
@@ -257,7 +268,7 @@ def main():
             by_ls = datas[name]
             first = next(iter(by_ls.values()))
             feats = {}
-            for part in PARTS:
+            for part in [p for p in PARTS if p != "test" or name not in NO_TEST]:
                 ds = first.split(part, tf)
                 f = extract_part(vit, banks, head, ds, device, args, bf16=model not in ROTATED)
                 n = len(f["cls12"])
