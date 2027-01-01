@@ -16,8 +16,10 @@
 # mcrnb-frontal-v1 (recipe pretrain-nih-brax-frontal) is mcrnb-v1's images tagged frontal, in every split (lateral and
 # other left out, BRAX's untagged images included), for a frontal-only MCRNB round. mcr-v2, mcrn-v1 and mcrnb-v1 were
 # pinned to kg35-nvl03 when only it had CheXpert+'s and ReXGradient's parsed metadata cached; every node has it now
-# (and a node without it builds it, slowly), so mcrnb-frontal-v1 isn't pinned. A manifest is never overwritten: one
-# that exists is skipped, so this only submits the ones not built yet.
+# (and a node without it builds it, slowly), so mcrnb-frontal-v1 isn't pinned. chexchonet-v1 (CheXchoNet, echo
+# labels) and midrc-sccm-virus-v1 (MIDRC SCCM VIRUS, comorbidities of its case form) are the semantically
+# non-overlapping pair. A manifest is never overwritten: one that exists is skipped, so this only submits the ones not
+# built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -55,4 +57,6 @@ manifest vindr-v3 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v3 padchest "" "--dataset padchest $CXR/padchest"
 manifest vindr-v4 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v4 padchest "" "--dataset padchest $CXR/padchest"
+manifest chexchonet-v1 chexchonet "" "--dataset chexchonet $CXR/chexchonet"
+manifest midrc-sccm-virus-v1 midrc-sccm-virus "" "--dataset midrc-sccm-virus $CXR/midrc-sccm-virus"
 echo "${ids# }"

@@ -63,7 +63,14 @@ IMAGE_SET_COLUMNS = ["dataset", "image_id", "study_id", "split"]
 # downstream manifests are only for models pretrained without them
 PRETRAIN_DATASETS = ["chexpertplus", "mimic-cxr", "rexgradient", "chestx-ray14", "brax"]
 # downstream transfer only, never used in pretraining: their own train / val / test splits and image labels
-DOWNSTREAM_DATASETS: list[str] = ["brax", "chestx-ray14", "vindr-cxr", "padchest"]
+DOWNSTREAM_DATASETS: list[str] = [
+    "brax",
+    "chestx-ray14",
+    "vindr-cxr",
+    "padchest",
+    "chexchonet",
+    "midrc-sccm-virus",
+]
 
 
 def role_datasets(role: str) -> list[str]:

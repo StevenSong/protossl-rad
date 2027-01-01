@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm", "scikit-learn"]
 
 [project.optional-dependencies]
-dicom = ["pydicom", "pylibjpeg", "pylibjpeg-openjpeg"]
+dicom = ["pydicom", "pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg"]
 # downstream prototype assignment (scipy.optimize.linear_sum_assignment)
 downstream = ["scipy"]
 

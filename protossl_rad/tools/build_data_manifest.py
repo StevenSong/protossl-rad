@@ -38,6 +38,12 @@ recipes:
   padchest              PadChest (role downstream): the physician-labelled frontal images >= 518 px, ProtoSSL's
                         stratified patient split and nested training subsets; label sets padchest-overlap,
                         padchest-non-overlap and padchest (both) = the release table's labels
+  chexchonet            CheXchoNet (role downstream): every image but the blank ones, 224 x 224 px as released,
+                        ProtoSSL's stratified patient split and nested training subsets; label set chexchonet = the
+                        release's echo labels SLVH and DLV
+  midrc-sccm-virus      MIDRC Open-A1_SCCM_VIRUS (role downstream): the adults' frontal chest images >= 518 px, ProtoSSL's
+                        stratified split by case and nested training subsets; label set midrc-sccm-virus = the
+                        comorbidities of >= 90 kept cases, from the portal's case table
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -70,7 +76,10 @@ from protossl_rad.datasets.cxr import DATASETS, PRETRAIN_MIN_SHORT_EDGE, PRETRAI
 from protossl_rad.datasets.cxr import (
     _brax_dataset,
     _chestxray14_dataset,
+    _chexchonet_dataset,
     _data_manifest,
+    _midrc_dataset,
+    _midrc_image_lists,
     _padchest_dataset,
     _splits,
     _vindr_dataset,
@@ -635,6 +644,103 @@ class PadchestRecipe(DownstreamRecipe):
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
+class ChexchonetRecipe(DownstreamRecipe):
+    name = dataset = "chexchonet"
+    metadata = (_chexchonet_dataset.METADATA_FILE,)  # and its checksum list, as every release's that has one
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _chexchonet_dataset
+        path = dataset_paths[self.dataset]
+        table = m.derive_chexchonet_images(path).assign(dataset=self.dataset)
+        source = {
+            "root": "dataset",
+            "path": m.METADATA_FILE,
+            "reader": "chexchonet-labels",
+            "reader_args": {},
+            "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
+        }
+        entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        rules = {
+            "images": f"every image but {len(m.BLANK_IMAGES)} blank or noise ones (found by eye), each its own study",
+            "blank_images_sha256": list(m.BLANK_IMAGES),
+            "views": "all PA by the release's filtering, no raw view tag",
+            "min_short_edge": "none: released at 224 x 224 px only",
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the kept images",
+                "classes": "the labels, age bins, sex; per patient the max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label held out, "
+                "the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
+            "val_test": "all kept images of each patient",
+            "labels": {
+                "raw": "the release's binary labels, from echocardiograms within 12 months of the CXR",
+                "columns": m.LABELS,
+                "excluded": "composite_slvh_dlv (the union of the two)",
+            },
+        }
+        label_sets = {"chexchonet": {"label_names": list(m.LABELS), **entry}}
+        return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
+class MidrcRecipe(DownstreamRecipe):
+    name = dataset = "midrc-sccm-virus"
+    metadata = (_midrc_dataset.CASES_FILE, _midrc_dataset.MANIFEST_FILE)
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _midrc_dataset
+        path = dataset_paths[self.dataset]
+        table, left_out = m.derive_midrc_images(path, min_short_edge=PRETRAIN_MIN_SHORT_EDGE)
+        source = {
+            "root": "dataset",
+            "path": m.CASES_FILE,
+            "reader": "midrc-conditions",
+            "reader_args": {},
+            "files": {m.CASES_FILE: file_sha256(Path(path) / m.CASES_FILE)},
+        }
+        entry = {"key": "patient_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        rules = {
+            "images": "CR and DX chest images, 16-bit grayscale, without dual-energy bone and soft-tissue images",
+            "left_out": left_out,
+            "views": "frontal: ViewPosition, or none and no other view in the series and study descriptions; "
+            f"{len(_midrc_image_lists.LATERAL_IMAGES)} laterals tagged PA left out (found by eye)",
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (DICOM Rows / Columns)",
+            "pixels": f"{len(_midrc_image_lists.INVERTED_IMAGES)} images shown inverted by their headers (found by eye) "
+            "are inverted back by the image reader",
+            "min_age": m.MIN_AGE,
+            "age": f"the case table's, else the DICOMs', else {m.UNKNOWN_AGE} (likely hidden for being over 89)",
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over cases (_splits.stratify_groups) on the kept images",
+                "classes": "the label set's conditions, age bins, sex; per case the max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per condition held "
+                "out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
+            "val_test": "all kept images of each case",
+            "labels": {
+                "raw": "1 when the case table lists the condition for the case, else 0 (ASSUMED absent: the portal "
+                "stores no negatives)",
+                "selection": f">= {m.MIN_CASES} kept cases: >= 36 test positives, a 95% CI of the test AUROC within "
+                "+-.10 whatever its true value",
+                "excluded": f"{m.EXCLUDED_CONDITIONS} (the registry's entry criterion, not a comorbidity)",
+            },
+        }
+        label_sets = {"midrc-sccm-virus": {"label_names": list(m.CONDITIONS), **entry}}
+        return Derived(table=table.assign(dataset=self.dataset)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
 RECIPES = {
     "pretrain": PretrainRecipe(),
     "pretrain-nih": PretrainNihRecipe(),
@@ -644,6 +750,8 @@ RECIPES = {
     "google-four-findings": GoogleFourFindingsRecipe(),
     "vindr": VindrRecipe(),
     "padchest": PadchestRecipe(),
+    "chexchonet": ChexchonetRecipe(),
+    "midrc-sccm-virus": MidrcRecipe(),
 }
 
 

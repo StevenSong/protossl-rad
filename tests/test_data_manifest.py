@@ -257,7 +257,7 @@ def toy_entry(**changes) -> dict:
     "entry, match",
     [
         (toy_entry(label_names=["Edema", "Edema"]), "distinct label names"),
-        (toy_entry(key="patient_id"), "has key"),
+        (toy_entry(key="rel_path"), "has key"),
         (toy_entry(coding="padchest"), "has coding"),
         (toy_entry(encoding="chexbert-v0"), "has encoding"),
         (toy_entry(datasets={}), "covers"),

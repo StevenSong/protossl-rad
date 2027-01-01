@@ -4,7 +4,7 @@ labels of every dataset the manifest lists, in files the manifest refers to by s
 reads and encodes them:
 
     "label_names": [...]                  the labels, in this order
-    "key": "study_id" | "image_id"        the data.csv column the label rows are keyed by
+    "key": one of KEYS                    the data.csv column the label rows are keyed by
     "coding": CODINGS name                the raw values, e.g. chexbert: 1 positive, 0 negative, -1 uncertain, blank
                                           not mentioned
     "encoding": ENCODINGS name            raw values -> the targets
@@ -32,6 +32,8 @@ from ...defines import UNKNOWN_LABEL
 from .._utils import file_sha256
 from ._brax_dataset import read_brax_labels, read_brax_study_labels
 from ._chestxray14_dataset import read_google_four_findings, read_nih_chexbert_labels
+from ._chexchonet_dataset import read_chexchonet_labels
+from ._midrc_dataset import read_midrc_conditions
 from ._padchest_dataset import read_padchest_labels
 from ._vindr_dataset import read_vindr_labels
 from ._report_labels import build_report_labels
@@ -43,7 +45,7 @@ def read_labrag_report_labels(path: str, *, dataset: str) -> pd.DataFrame:
     return build_report_labels(path, dataset=dataset)
 
 
-# reader name -> function(full path, **reader_args) -> raw labels, one row per key (study or image id), one column
+# reader name -> function(full path, **reader_args) -> raw labels, one row per key (study, image or patient id), one column
 # per label (at least the label set's)
 READERS = {
     "labrag-report-labels": read_labrag_report_labels,
@@ -53,8 +55,10 @@ READERS = {
     "nih-chexbert-labels": read_nih_chexbert_labels,
     "vindr-majority": read_vindr_labels,
     "padchest-labels": read_padchest_labels,
+    "chexchonet-labels": read_chexchonet_labels,
+    "midrc-conditions": read_midrc_conditions,
 }
-# coding name -> its raw values besides blank (NaN). binary: 1 positive, 0 negative (image labels read by radiologists)
+# coding name -> its raw values besides blank (NaN). binary: 1 positive, 0 negative
 CODINGS = {"chexbert": (1.0, 0.0, -1.0), "binary": (1.0, 0.0)}
 
 
@@ -74,7 +78,7 @@ ENCODINGS = {
     "chexbert-uncertain-negative": ("chexbert", encode_chexbert_uncertain_negative),
     "binary": ("binary", encode_binary),
 }
-KEYS = ("study_id", "image_id")
+KEYS = ("study_id", "image_id", "patient_id")
 ROOTS = ("manifest", "dataset")
 TARGET_VALUES = (0, 1, UNKNOWN_LABEL)
 

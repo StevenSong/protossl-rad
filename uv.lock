@@ -366,6 +366,7 @@ dependencies = [
 dicom = [
     { name = "pydicom" },
     { name = "pylibjpeg" },
+    { name = "pylibjpeg-libjpeg" },
     { name = "pylibjpeg-openjpeg" },
 ]
 downstream = [
@@ -387,6 +388,7 @@ requires-dist = [
     { name = "pillow" },
     { name = "pydicom", marker = "extra == 'dicom'" },
     { name = "pylibjpeg", marker = "extra == 'dicom'" },
+    { name = "pylibjpeg-libjpeg", marker = "extra == 'dicom'" },
     { name = "pylibjpeg-openjpeg", marker = "extra == 'dicom'" },
     { name = "scikit-learn" },
     { name = "scipy", marker = "extra == 'downstream'" },
@@ -428,6 +430,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/1a/39/51c543a27592f3e9a92a3769d4cb1ef675488b79a90fef56af9071358b07/pylibjpeg-2.1.0.tar.gz", hash = "sha256:2decda24982394533f16f1c6a17a6242f3391b95f69fac56c6a598a6b1362105", size = 22074, upload-time = "2025-09-01T23:08:23.662Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3c/31/86c111e81c113e74ac1b0afde27755088b2db394579370c893d252d9615a/pylibjpeg-2.1.0-py3-none-any.whl", hash = "sha256:25df9496a69e64e98c887fddee12a1271e275b5f74ba804f9bf98a08bb80993e", size = 25472, upload-time = "2025-09-01T23:08:22.28Z" },
+]
+
+[[package]]
+name = "pylibjpeg-libjpeg"
+version = "2.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/62/a2/3e34efeb0f3decd6df3cec210ebb4862d54b8956e0924045abb46c570587/pylibjpeg_libjpeg-2.5.0.tar.gz", hash = "sha256:fa78f090632aa712ac7c235d2d4bee30b85b19f9c6801375ec3b36558550e1d7", size = 676443, upload-time = "2026-10-24T18:49:10.388Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/8f/d1d208727e9c62dd6b297740f7e290b2546425b2796cd6fd0bdf67adff9d/pylibjpeg_libjpeg-2.5.0-cp310-cp310-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:5fa250dcf4c1d2e231e4055b26e366e576c02d883e3103783e191d8333af1cbc", size = 3218256, upload-time = "2026-10-24T18:48:21.605Z" },
+    { url = "https://files.pythonhosted.org/packages/73/09/8a665f903b840d75a58f8134fef7aa6c6128864fd878d36f70fd309d1c89/pylibjpeg_libjpeg-2.5.0-cp311-cp311-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:e3cf8730ca0fcda3bd508d97a9b635805e512cb45d724b0f58179bc18b5df0fe", size = 3226496, upload-time = "2026-10-24T18:48:30.351Z" },
+    { url = "https://files.pythonhosted.org/packages/78/10/349f2e542b738738d3f450799181a8f6c02012d63a20ab89d9b916f53f69/pylibjpeg_libjpeg-2.5.0-cp312-cp312-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:68372d0ca72094b4d5081374d4e076c6d65e3cca8c6411bde43739b8ac0c4582", size = 3237542, upload-time = "2026-10-24T18:48:39.14Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/11/88f4d3aaea7758af0c1d53cedcc9fa0ee4156415fcbca7e477c7844704c9/pylibjpeg_libjpeg-2.5.0-cp313-cp313-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:0c0cd959c4a806acbb6623b0efc2c67f3236a35721d5f9123243aacce3ea0f90", size = 3231658, upload-time = "2026-10-24T18:48:48.215Z" },
+    { url = "https://files.pythonhosted.org/packages/97/7b/05495c4ae8a1abefec9b6409807cddfd2d90602136422a7739a979f07199/pylibjpeg_libjpeg-2.5.0-cp314-cp314-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:1c6404ae312a1b15b92384ea1e5f1eb19728b80ab23c409d983bbd1bdbc8a1b1", size = 3231083, upload-time = "2026-10-24T18:48:56.807Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/dc/104aab4d046f5960d6797b883ba5257c6c404bb753aa5b445808cb86818f/pylibjpeg_libjpeg-2.5.0-cp315-cp315-manylinux_2_31_x86_64.manylinux_2_34_x86_64.whl", hash = "sha256:f4be9c3973f3115c7eb42a111d47e2d552d2ce6e1b60427b0500de32d8abf627", size = 3240532, upload-time = "2026-10-24T18:49:05.904Z" },
 ]
 
 [[package]]
