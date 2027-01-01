@@ -21,20 +21,29 @@ recipes:
                         train, and every view (frontal, lateral, other) in every split, long / short edge <= 5,
                         the report filter kept; label set intersection10, BRAX's labels its spreadsheet's CheXpert
                         labeller labels per study
+  pretrain-nih-brax-frontal
+                        the pretrain-nih-brax recipe with only the images tagged frontal, in every split (lateral and
+                        other left out: BRAX's untagged images, ReXGradient's and MIMIC-CXR's other)
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
-                        nested training subsets over exactly these; label sets brax-overlap and brax-non-overlap = the
-                        release spreadsheet's labels
+                        nested training subsets over exactly these; label sets brax-overlap, brax-non-overlap and brax
+                        (both) = the release spreadsheet's labels
   google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert labels (linked into the dataset
                         root at derived/nih-google-labels), test = Google's test set, Google's validation patients
                         split into train and val, nested training subsets; label set google-four-findings = Google's
                         adjudicated labels
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
                         training images split into train and val, nested training subsets; label sets
-                        vindr-overlap and vindr-non-overlap = the radiologists' image labels (training images:
-                        majority of 3 readers)
+                        vindr-overlap, vindr-non-overlap and vindr (both) = the radiologists' image labels (training
+                        images: majority of 3 readers)
   padchest              PadChest (role downstream): the physician-labelled frontal images >= 518 px, ProtoSSL's
-                        stratified patient split and nested training subsets; label sets padchest-overlap and
-                        padchest-non-overlap = the release table's labels
+                        stratified patient split and nested training subsets; label sets padchest-overlap,
+                        padchest-non-overlap and padchest (both) = the release table's labels
+  chexchonet            CheXchoNet (role downstream): every image but the blank ones, 224 x 224 px as released,
+                        ProtoSSL's stratified patient split and nested training subsets; label set chexchonet = the
+                        release's echo labels SLVH and DLV
+  midrc-sccm-virus      MIDRC Open-A1_SCCM_VIRUS (role downstream): the adults' frontal chest images >= 518 px, ProtoSSL's
+                        stratified split by case and nested training subsets; label set midrc-sccm-virus = the
+                        comorbidities of >= 90 kept cases, from the portal's case table
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -67,7 +76,10 @@ from protossl_rad.datasets.cxr import DATASETS, PRETRAIN_MIN_SHORT_EDGE, PRETRAI
 from protossl_rad.datasets.cxr import (
     _brax_dataset,
     _chestxray14_dataset,
+    _chexchonet_dataset,
     _data_manifest,
+    _midrc_dataset,
+    _midrc_image_lists,
     _padchest_dataset,
     _splits,
     _vindr_dataset,
@@ -374,6 +386,16 @@ class PretrainNihBraxRecipe(PretrainNihRecipe):
         return Derived(table=table, label_sets=derived.label_sets, rules=rules)
 
 
+class PretrainNihBraxFrontalRecipe(PretrainNihBraxRecipe):
+    # recipe pretrain-nih-brax with only the images tagged frontal, in every split: lateral and other left out (BRAX's
+    # untagged images, a frontal / lateral mix, aren't recovered); the same rules otherwise
+    name = "pretrain-nih-brax-frontal"
+
+    @property
+    def views(self) -> tuple[str, ...]:
+        return PRETRAIN_VIEWS
+
+
 class DownstreamRecipe:
     # one downstream dataset, its labels in files under its root, nothing copied
     role = "downstream"
@@ -407,10 +429,12 @@ def overlap_mapping(mapping: dict[str, str]) -> dict[str, str]:
 
 
 def downstream_label_sets(dataset: str, entry: dict, overlap: dict[str, str], non_overlap: list[str]) -> dict:
-    # a downstream dataset's two label sets, <dataset>-overlap and <dataset>-non-overlap, over the same source
+    # a downstream dataset's label sets over the same source: <dataset>-overlap, <dataset>-non-overlap and their union
+    # <dataset>, its own set because transfer assigns prototypes per label set
     return {
         f"{dataset}-overlap": {"label_names": list(overlap_mapping(overlap)), **entry},
         f"{dataset}-non-overlap": {"label_names": list(non_overlap), **entry},
+        dataset: {"label_names": [*overlap, *non_overlap], **entry},
     }
 
 
@@ -620,14 +644,114 @@ class PadchestRecipe(DownstreamRecipe):
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
+class ChexchonetRecipe(DownstreamRecipe):
+    name = dataset = "chexchonet"
+    metadata = (_chexchonet_dataset.METADATA_FILE,)  # and its checksum list, as every release's that has one
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _chexchonet_dataset
+        path = dataset_paths[self.dataset]
+        table = m.derive_chexchonet_images(path).assign(dataset=self.dataset)
+        source = {
+            "root": "dataset",
+            "path": m.METADATA_FILE,
+            "reader": "chexchonet-labels",
+            "reader_args": {},
+            "files": {m.METADATA_FILE: file_sha256(Path(path) / m.METADATA_FILE)},
+        }
+        entry = {"key": "image_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        rules = {
+            "images": f"every image but {len(m.BLANK_IMAGES)} blank or noise ones (found by eye), each its own study",
+            "blank_images_sha256": list(m.BLANK_IMAGES),
+            "views": "all PA by the release's filtering, no raw view tag",
+            "min_short_edge": "none: released at 224 x 224 px only",
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the kept images",
+                "classes": "the labels, age bins, sex; per patient the max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label held out, "
+                "the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
+            "val_test": "all kept images of each patient",
+            "labels": {
+                "raw": "the release's binary labels, from echocardiograms within 12 months of the CXR",
+                "columns": m.LABELS,
+                "excluded": "composite_slvh_dlv (the union of the two)",
+            },
+        }
+        label_sets = {"chexchonet": {"label_names": list(m.LABELS), **entry}}
+        return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
+class MidrcRecipe(DownstreamRecipe):
+    name = dataset = "midrc-sccm-virus"
+    metadata = (_midrc_dataset.CASES_FILE, _midrc_dataset.MANIFEST_FILE)
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _midrc_dataset
+        path = dataset_paths[self.dataset]
+        table, left_out = m.derive_midrc_images(path, min_short_edge=PRETRAIN_MIN_SHORT_EDGE)
+        source = {
+            "root": "dataset",
+            "path": m.CASES_FILE,
+            "reader": "midrc-conditions",
+            "reader_args": {},
+            "files": {m.CASES_FILE: file_sha256(Path(path) / m.CASES_FILE)},
+        }
+        entry = {"key": "patient_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        rules = {
+            "images": "CR and DX chest images, 16-bit grayscale, without dual-energy bone and soft-tissue images",
+            "left_out": left_out,
+            "views": "frontal: ViewPosition, or none and no other view in the series and study descriptions; "
+            f"{len(_midrc_image_lists.LATERAL_IMAGES)} laterals tagged PA left out (found by eye)",
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (DICOM Rows / Columns)",
+            "pixels": f"{len(_midrc_image_lists.INVERTED_IMAGES)} images shown inverted by their headers (found by eye) "
+            "are inverted back by the image reader",
+            "min_age": m.MIN_AGE,
+            "age": f"the case table's, else the DICOMs', else {m.UNKNOWN_AGE} (likely hidden for being over 89)",
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over cases (_splits.stratify_groups) on the kept images",
+                "classes": "the label set's conditions, age bins, sex; per case the max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per condition held "
+                "out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
+            "val_test": "all kept images of each case",
+            "labels": {
+                "raw": "1 when the case table lists the condition for the case, else 0 (ASSUMED absent: the portal "
+                "stores no negatives)",
+                "selection": f">= {m.MIN_CASES} kept cases: >= 36 test positives, a 95% CI of the test AUROC within "
+                "+-.10 whatever its true value",
+                "excluded": f"{m.EXCLUDED_CONDITIONS} (the registry's entry criterion, not a comorbidity)",
+            },
+        }
+        label_sets = {"midrc-sccm-virus": {"label_names": list(m.CONDITIONS), **entry}}
+        return Derived(table=table.assign(dataset=self.dataset)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
 RECIPES = {
     "pretrain": PretrainRecipe(),
     "pretrain-nih": PretrainNihRecipe(),
     "pretrain-nih-brax": PretrainNihBraxRecipe(),
+    "pretrain-nih-brax-frontal": PretrainNihBraxFrontalRecipe(),
     "brax": BraxRecipe(),
     "google-four-findings": GoogleFourFindingsRecipe(),
     "vindr": VindrRecipe(),
     "padchest": PadchestRecipe(),
+    "chexchonet": ChexchonetRecipe(),
+    "midrc-sccm-virus": MidrcRecipe(),
 }
 
 
@@ -788,7 +912,7 @@ if __name__ == "__main__":
                 nargs=2,
                 action="append",
                 metavar=("NAME", "PATH"),
-                help="recipes pretrain, pretrain-nih and pretrain-nih-brax: dataset name and full path to its "
+                help="pretrain recipes: dataset name and full path to its "
                 "directory of the report label export, for every --dataset with reports",
             )
             p.add_argument("--out", required=True, help="data manifest directory to create, must not exist")

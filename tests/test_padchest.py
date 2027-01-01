@@ -99,8 +99,9 @@ def test_padchest_build_open_verify(padchest_root, tmp_path, capsys, monkeypatch
     m = open_data_manifest(str(out))
     assert m.label_set("padchest-overlap")["label_names"] == list(OVERLAP) and "normal" not in OVERLAP
     assert m.label_set("padchest-non-overlap")["label_names"] == NON_OVERLAP
+    assert m.label_set("padchest")["label_names"] == [*OVERLAP, *NON_OVERLAP]
     for split in ("train", "val", "test"):
-        for label_set in ("padchest-overlap", "padchest-non-overlap"):
+        for label_set in m.label_sets:
             common = dict(manifest=m, name="padchest", dataset_path=padchest_root, use_cache=False)
             ds = ManifestCXRDataset(**common, split=split, label_set=label_set)
             assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}

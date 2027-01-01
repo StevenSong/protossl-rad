@@ -110,11 +110,12 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
     assert m.train_subset_sizes == [32, 64] and set(table.loc[table["train_subset"].notna(), "split"]) == {"train"}
     assert m.provenance["counts"]["images"]["brax"]["train_subsets"] == {"32": 32, "64": 64}
     assert m.provenance["datasets"]["brax"]["release_files"].keys() == {_brax_dataset.METADATA_FILE, "SHA256SUMS.txt"}
-    assert sorted(m.label_sets) == ["brax-non-overlap", "brax-overlap"]
+    assert sorted(m.label_sets) == ["brax", "brax-non-overlap", "brax-overlap"]
     entry = m.label_set("brax-overlap")
     assert entry["datasets"]["brax"]["root"] == "dataset" and entry["key"] == "image_id"
     assert entry["label_names"] == list(_brax_dataset.OVERLAP) and "Edema" not in entry["label_names"]
     assert m.label_set("brax-non-overlap")["label_names"] == _brax_dataset.NON_OVERLAP
+    assert m.label_set("brax")["label_names"] == [*_brax_dataset.OVERLAP, *_brax_dataset.NON_OVERLAP]
     assert m.provenance["rules"]["labels"]["overlap_mapping"]["Pleural Other"] == "Pleural Other"
     cm = entry["label_names"].index("Cardiomegaly")
 

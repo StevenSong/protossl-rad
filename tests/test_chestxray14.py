@@ -283,6 +283,19 @@ def test_pretrain_nih_brax_build_open_verify(
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {4 * N_BRAX_PATIENTS - 1 + 3 * N_PATIENTS + 5} images reproduced" in capsys.readouterr().out
 
+    # pretrain-nih-brax-frontal: exactly the images tagged frontal of pretrain-nih-brax, same order and label set
+    frontal = tmp_path / "data-manifests" / "toy-nih-brax-frontal-v1"
+    tool.build(args(frontal, "pretrain-nih-brax-frontal", report_labels), paths)
+    f = open_data_manifest(str(frontal))
+    assert f.provenance["recipe"] == "pretrain-nih-brax-frontal" and f.datasets == m.datasets
+    expected = m.table[m.table["view"] == "frontal"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(f.table.reset_index(drop=True), expected)
+    assert len(f.table[f.table["dataset"] == "brax"]) == 599 and "i2" not in set(f.table["image_id"])
+    assert f.provenance["rules"]["views"]["kept"] == ["frontal"]
+    assert f.label_sets == m.label_sets
+    tool.verify(argparse.Namespace(manifest=str(frontal)), paths)
+    assert f"OK, {len(expected)} images reproduced" in capsys.readouterr().out
+
 
 def test_cache_tools_on_a_manifest(toy_pretrain, nih_root, tmp_path, capsys, monkeypatch):  # noqa: F811
     # chestx-ray14 has no source dataset class: its images are cached and checked from the manifest's rows

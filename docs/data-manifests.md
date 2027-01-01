@@ -17,7 +17,7 @@ Every pipeline uses manifests:
 The two MCR arms see the same images, so they differ only in their objective. The MCRN arms (ProtoSSL MCRN and
 SupProto MCRN) do the same on `mcrn-v1`: mcr-v2's images plus NIH ChestX-ray14, with SupProto MCRN on the label set
 `intersection10`. The MCRNB arms use `mcrnb-v1`: mcrn-v1's datasets plus BRAX, with every view, on the same label
-set.
+set. `mcrnb-frontal-v1` is mcrnb-v1's images tagged frontal, for a frontal-only MCRNB round.
 
 A manifest is a directory under `/shared/gpudata/songs1/protossl-rad-shared/data-manifests/<name>/`. Once built, it
 is never changed. A new derivation gets a new name (`mcr-v3`, `brax-v2`, ...).
@@ -36,7 +36,7 @@ data, so the MIMIC DUA applies: never copy them to a public repo or an external 
 
 | column | meaning |
 |---|---|
-| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `chestx-ray14`, `brax`, `vindr-cxr`, `padchest`), also its image cache directory |
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `chestx-ray14`, `brax`, `vindr-cxr`, `padchest`, `chexchonet`, `midrc-sccm-virus`), also its image cache directory |
 | `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
 | `split` | `train`, `val` or `test` |
 | `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
@@ -55,7 +55,7 @@ a named entry in `provenance.json`'s `label_sets`:
 | field | meaning |
 |---|---|
 | `label_names` | the labels, in order |
-| `key` | the `data.csv` column the label rows are keyed by (`study_id` or `image_id`) |
+| `key` | the `data.csv` column the label rows are keyed by (`study_id`, `image_id` or `patient_id`) |
 | `coding` | the raw values; `chexbert` is 1 positive, 0 negative, -1 uncertain, blank not mentioned; `binary` is 1 positive, 0 negative |
 | `encoding` | the rule from raw values to targets, e.g. `chexbert-uncertain-negative` (positive → 1, else 0), `binary` (1 → 1, 0 → 0, blank → unknown) |
 | `datasets` | per dataset: `root` (`manifest`, `dataset` or `release`), `release` (root `release` only), `path`, `reader`, `reader_args`, `files` (path → sha256) |
@@ -80,9 +80,12 @@ label sets of one manifest.
 | `pretrain` | pretrain | CheXpert+, MIMIC-CXR, ReXGradient: official splits, frontal, short edge ≥ 518 px, studies with a report label | `chexbert14`: the LaB-RAG report label export, copied to `sources/` |
 | `pretrain-nih` | pretrain | `pretrain`'s images plus every frontal ChestX-ray14 image with short edge ≥ 518 px, all in train | `intersection10`: the 10 CheXbert labels ChestX-ray14's own labels cover; LaB-RAG's export for the three, ChestX-ray14's `Finding Labels` mapped onto them |
 | `pretrain-nih-brax` | pretrain | `pretrain-nih`'s datasets plus every BRAX image of its spreadsheet, all in train; every view (frontal, lateral, other) in every split, short edge ≥ 518 px, long / short edge ≤ 5, studies with a report label | `intersection10`, BRAX's labels its spreadsheet's CheXpert labeller labels per study |
-| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`: the release spreadsheet's labels |
-| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
-| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
+| `pretrain-nih-brax-frontal` | pretrain | `pretrain-nih-brax`'s images tagged frontal, in every split: lateral and other left out | `intersection10`, as `pretrain-nih-brax` |
+| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`, `brax` (both): the release spreadsheet's labels |
+| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`, `vindr` (both): the radiologists' image labels |
+| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`, `padchest` (both): the release table's labels |
+| `chexchonet` | downstream | CheXchoNet: every image but 15 blank ones, 224 × 224 px as released; ProtoSSL's stratified patient split and nested training subsets | `chexchonet`: the release's echo labels SLVH and DLV |
+| `midrc-sccm-virus` | downstream | MIDRC Open-A1_SCCM_VIRUS: adults, frontal, short edge ≥ 518 px; ProtoSSL's stratified split by case and nested training subsets | `midrc-sccm-virus`: 14 comorbidities of the registry's case form |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val; nested training subsets | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
@@ -205,6 +208,23 @@ CheXpert+, MIMIC-CXR and ReXGradient reach 4.38, and ChestX-ray14 is all square,
 
 BRAX leaves downstream for MCRNB models: the downstream sets are VinDr-CXR and PadChest.
 
+### pretrain-nih-brax-frontal: MCRNB, frontal only
+
+`mcrnb-frontal-v1` keeps only the images of `mcrnb-v1` tagged frontal (`view == frontal`), in every split. It is for
+a frontal-only MCRNB round: in mcrnb-v1 the view mix differs a lot between sources (ChestX-ray14 has no laterals,
+MIMIC-CXR's train is a third lateral). Everything else follows `pretrain-nih-brax`: the same datasets in the
+same order, the report filter, the size and aspect rules and the label set. So its `data.csv` is mcrnb-v1's rows with
+`view == frontal`, byte for byte.
+
+Every image with view other is left out. In train, that is BRAX's 11,256 (11,251 untagged, 5 decubitus or oblique),
+ReXGradient's 1,368 and MIMIC-CXR's 32. BRAX's untagged images aren't recovered. Its PhysioNet page says frontal and
+lateral can share a series, and no upstream loader recovers them. Their DICOM headers give a view for about half of
+them, by a rule that can't be checked against tagged images. That would add about 2,300 frontals (0.4%).
+
+Counts in train: 622,482 images (mcrn-v1's 603,176 plus BRAX's 19,306), against mcrnb-v1's 828,501. BRAX keeps
+19,306 of its 40,952 images (PA 13,958, AP 5,347, AP LLD 1). Its share of the training images drops from 4.9% to 3.1%,
+and ChestX-ray14's rises from 13.5% to 18.0%.
+
 ### brax
 
 BRAX has no official split. As in ProtoSSL's ECG datasets without one, patients are split 50 / 10 / 40 by its PTB-XL
@@ -237,6 +257,10 @@ record the mapping (`overlap_mapping`), and the build checks that each target is
 normal isn't a finding and is in neither set. Each dataset keeps its own label names, and labels are not merged
 within a dataset. The split and the subsets still stratify on the older manifests' classes, so these manifests'
 `data.csv` is byte-identical to brax-v1's, vindr-v2's and padchest-v2's.
+
+vindr-v4 and padchest-v4 are the v3s plus one label set each, `vindr` (18) and `padchest` (31): the union of the
+dataset's overlap and non-overlap labels, in that order. It is a label set of its own because transfer assigns
+prototypes per label set, so a union result can't be averaged from the two.
 
 ### google-four-findings
 
@@ -338,6 +362,84 @@ pseudonodule ("nodule") and tuberculosis sequelae ("tube").
 Counts: 13,217 / 2,634 / 10,581 images (12,116 / 2,426 / 9,697 patients). The smallest test counts are goiter 74
 and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 
+### chexchonet
+
+CheXchoNet (Elias and Bhave, PhysioNet 2024) pairs PA chest X-rays with labels from echocardiograms done within 12
+months of them: SLVH (severe left ventricular hypertrophy) and DLV (dilated left ventricle). With midrc-sccm-virus it
+is the semantically non-overlapping downstream data: no radiograph finding or report is behind its labels, for any
+pretraining label set.
+
+The label set is the release's two binary labels. Its third, `composite_slvh_dlv`, is their union and left out. The
+continuous measures behind them (`ivsd`, `lvpwd`, `lvidd`) and the device and transplant flags aren't labels. Analyses
+can read them from `metadata.csv`.
+
+The release has the images only as 224 × 224 px jpegs, with CLAHE applied, so no minimum size applies and models that
+run at a higher resolution see upsampled images. Every image is PA by the release's filtering. There is no study id, so
+each image is its own study. 15 images show no film, only noise or black, and are left out (`BLANK_IMAGES`, by file
+sha256, since the file names hold the release's patient ids). They were found by eye among the images with the least
+large-scale structure. A few inverted films and laterals are left in.
+
+Patients are split 50 / 10 / 40 as PadChest's, on the two labels, age bins and sex, with training subsets nested from
+32768 down to 256.
+
+Counts: 35,654 / 7,336 / 28,584 images (12,355 / 2,458 / 9,876 patients). Positive images: SLVH 3,077 / 623 / 2,489,
+DLV 2,324 / 449 / 1,570. Positive patients in test: SLVH 891, DLV 459.
+
+### midrc-sccm-virus
+
+MIDRC's Open-A1_SCCM_VIRUS (data.midrc.org) has the imaging of hospital patients in the SCCM VIRUS registry, which
+took patients tested for COVID-19. The labels are the comorbidities of the registry's case form, abstracted from the
+chart, not read from the images or their reports. They hold for the case, so every image of a case has the same labels
+(`key` is `patient_id`).
+
+The dataset root holds the portal's zips unpacked, without the CTs: `images/<case>/<study>/<series>/<image>.dcm`, and
+`clinical/MIDRC_Cases_table.json`, the portal's case table (Exploration > Cases, exported as JSON).
+
+**Blank = no is an assumption.** The portal stores only the conditions a case has. A condition that isn't listed is
+taken as absent, also for the 315 kept cases with none. The share of cases without any falls with age, as it should,
+but that doesn't prove that the form was filled in for every case. State this with any result on these labels.
+
+The label set is every condition of at least 90 kept cases, 14 of them, in MIDRC's own names. 40% of 90 cases are 36
+test positives, which give a 95% CI of the test AUROC within ±0.10 whatever its true value (Hanley and McNeil, one
+image per case). The cutoff was fixed before any model read the data, and the build fails if the conditions it gives
+aren't `CONDITIONS`. COVID-19 is left out: it is the registry's entry criterion, not a comorbidity.
+
+Left out, of 5,633 CR and DX images: not frontal 228, under 18 years 42, not a chest image 40, screenshots (color or
+8-bit) 30, dual-energy bone and soft-tissue images 16, corrupt pixels 1. Half of the images have no ViewPosition.
+Those are frontal unless the series or study description names another view or several, which was checked by eye on all
+of them. Six images tagged PA are laterals (`LATERAL_IMAGES`). Ages are the case table's, else the DICOMs'. 98 kept
+cases have neither and count as 90: the table's ages stop at 89, so theirs are likely hidden for being higher.
+
+The images are decoded by `read_midrc_image`: as VinDr's, and a file with a VOI lookup table and no window goes
+through the table. 38 films show inverted gray levels when displayed as their headers say, which no header field tells
+apart, so the reader inverts them back from a list (`INVERTED_IMAGES`, found by eye). All but one file are JPEG
+Lossless, which needs `pylibjpeg-libjpeg` (in the `dicom` extra). 14 films are line-enhanced renderings from Carestream
+DRX-Revolution scanners. No header marks them, and they are left in.
+
+Cases are split 50 / 10 / 40 as PadChest's patients, on the 14 conditions, age bins and sex, with training subsets
+nested from 2048 down to 256.
+
+Counts: 2,544 / 613 / 2,119 images (1,152 / 230 / 922 cases). Cases with each condition:
+
+| condition | train | val | test |
+|---|---|---|---|
+| Hypertension | 682 | 136 | 546 |
+| Dyslipidemia/Hyperlipidemia | 464 | 93 | 372 |
+| Diabetes (DM) | 429 | 86 | 344 |
+| Obesity | 304 | 61 | 243 |
+| Chronic Kidney Disease | 273 | 54 | 218 |
+| Coronary Artery Disease | 193 | 39 | 155 |
+| Chronic Pulmonary Disease(Not Asthma) | 174 | 35 | 139 |
+| Congestive Heart Failure | 140 | 28 | 112 |
+| Asthma (Physician Diagnosed) | 138 | 27 | 110 |
+| Valvular Heart Disease | 117 | 23 | 93 |
+| OSA/ Home CPAP/Bi-Pap Use | 90 | 18 | 72 |
+| Depression | 82 | 16 | 66 |
+| History Of Solid Organ Or BoneMarrow Transplant | 53 | 11 | 43 |
+| Cardiac Arrhythmias | 51 | 10 | 41 |
+
+Val is thin for the last ones.
+
 ## Building and verifying
 
 `build_data_manifest build`:
@@ -349,15 +451,18 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
    checksums of every file
 5. makes the files read-only and publishes the directory with a single rename
 
-It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job,
-so the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1, brax-v1,
-google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each followed by a verify job, and
-skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same images, splits and labels),
-which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3 redefine the label sets
-of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build commits.
+It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
+the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1,
+mcrnb-frontal-v1, brax-v1, google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3, padchest-v3, vindr-v4,
+padchest-v4, chexchonet-v1 and midrc-sccm-virus-v1, each followed by a verify job, and skips those already built. The v2s add training subsets to the v1s
+(built at 99051ad, same images, splits and labels), which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3
+redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build
+commits. vindr-v4 and padchest-v4 add the union label set to the v3s (same `data.csv`), and brax-v2 and the v3s
+re-derive only at theirs.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
-headers), which exists on nvl03. It prints `provenance.json`'s sha256, the manifest's identity, which runs record.
+headers), cached on every node; a node without it builds it, which reads every PNG header. It prints `provenance.json`'s
+sha256, the manifest's identity, which runs record.
 
 `build_data_manifest verify <manifest> --dataset ...` checks a manifest from any later commit. It:
 
