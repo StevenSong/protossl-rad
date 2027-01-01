@@ -98,12 +98,21 @@ for _run, (_v, _its) in {"20ep-m0.998-no-token-koleo": ("v1-34118", 973), "20ep-
         MODELS[f"protossl-mcrnb-frontal-{_run}-ep{_ep:03d}"] = (
             _dir + f"trajectory-exports/{_v}/protossl_export_training_{_ep * _its - 1}.pth", {})
     MODELS[f"protossl-mcrnb-frontal-{_run}-ep020"] = (_dir + f"learn-prototypes/{_v}/protossl_export.pth", {})
-# rotated-bank control of B and of B without the token KoLeo: same exports as their ep020, under their own names because
-# B's ep020 file already exists
+# one change each against the run without the token KoLeo (8 x 196 px local crops): 4 x 294 px, and 4 x 196 px as its control
+# for the number of crops; finals only
+for _crops, _v in {"4x294": "v1-34136", "4x196": "v1-34138"}.items():
+    _run = f"protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local{_crops}"
+    MODELS[f"{_run}-ep020"] = (DINO + f"{_run}/learn-prototypes/{_v}/protossl_export.pth", {})
+# SupProto MCRNB's val-selected checkpoint, latent bank (the 12-20 decomposition has it in bf16)
+MODELS["supproto-mcrnb-ep038"] = (
+    RUNS + "supproto-mcrnb/learn-prototypes-supervised/v1-33746/protossl_export_epoch038.pth", {})
+# rotated-bank control, fp32: same exports as the models they are named after, under their own names because those models'
+# bf16 files can exist too
 ROTATIONS = 3
 ROTATED = []
-for _run in ("20ep-m0.998", "20ep-m0.998-no-token-koleo"):
-    _name = f"protossl-mcrnb-frontal-{_run}-ep020"
+for _name in ("protossl-mcrnb-frontal-20ep-m0.998-ep020", "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-ep020",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x294-ep020",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020", "supproto-mcrnb-ep038"):
     MODELS[f"{_name}-rotated"] = MODELS[_name]
     ROTATED.append(f"{_name}-rotated")
 # image set -> (manifest, dataset, root, label sets)
