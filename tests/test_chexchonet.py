@@ -1,9 +1,11 @@
 import argparse
 import hashlib
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from PIL import Image
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, ManifestCXRDataset, open_data_manifest
@@ -17,6 +19,7 @@ from protossl_rad.datasets.cxr._chexchonet_dataset import (
     derive_chexchonet_images,
     read_chexchonet_labels,
 )
+from protossl_rad.tools import age_sex_baseline
 from protossl_rad.tools import build_data_manifest as tool
 
 N_PATIENTS = 300
@@ -100,3 +103,42 @@ def test_chexchonet_build_open_verify(chexchonet_root, tmp_path, capsys):
     assert ds[0]["image"].size == (224, 224)
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
     assert f"OK, {2 * N_PATIENTS - 1} images reproduced" in capsys.readouterr().out
+
+
+def test_age_sex_features():
+    age, sex = pd.Series([60, 80.0]), pd.Series(["Male", "F"])
+    assert age_sex_baseline.age_sex_features(age, sex).tolist() == [[0, 0, 1, 0, 0], [2, 4, 0, 0, 0]]
+    with pytest.raises(ValueError, match="1 images have no age"):
+        age_sex_baseline.age_sex_features(pd.Series([60, None]), sex)
+    with pytest.raises(ValueError, match="expected male or female"):
+        age_sex_baseline.age_sex_features(age, pd.Series(["M", None]))
+
+
+def test_age_sex_baseline(chexchonet_root, tmp_path, capsys):
+    # SLVH is every patient over 60's, whatever the sex: age tells it, and not DLV, which stays random
+    metadata = f"{chexchonet_root}/{METADATA_FILE}"
+    raw = pd.read_csv(metadata)
+    raw.assign(slvh=(raw["age"] > 60).astype(int)).to_csv(metadata, index=False)
+    manifest, out = str(tmp_path / "m"), tmp_path / "runs" / "val"
+    build = argparse.Namespace(out=manifest, recipe="chexchonet", report_labels=None, allow_dirty=True)
+    tool.build(build, {"chexchonet": chexchonet_root})
+    args = ["--data-manifest", manifest, "--labels", "chexchonet", "--dataset", "chexchonet", chexchonet_root]
+    args += ["--part", "val", "--n-boot", "10", "--output-path", str(out)]
+    age_sex_baseline.main(args)
+    report = json.loads((out / "report.json").read_text())
+    val = report["parts"]["val"]
+    assert val["auroc"]["SLVH"] > 0.98 and val["auroc"]["DLV"] < 0.9
+    # the images, labels and patients of the manifest's val split, in the order a bank's probe has them
+    ds = ManifestCXRDataset(
+        manifest=open_data_manifest(manifest),
+        name="chexchonet",
+        dataset_path=chexchonet_root,
+        split="val",
+        label_set="chexchonet",
+        use_cache=False,
+    )
+    probs = torch.load(out / "probs.pt", weights_only=True)["val"]
+    assert probs["image_keys"] == [f"chexchonet/{i}" for i in ds._df["image_id"]]
+    assert torch.equal(probs["labels"], ds.labels) and torch.equal(probs["source_ids"], ds.source_ids)
+    with pytest.raises(FileExistsError):
+        age_sex_baseline.main(args)

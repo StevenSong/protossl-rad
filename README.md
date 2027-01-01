@@ -86,6 +86,10 @@ linear-probe (`experiments/brax-transfer.sh` runs it for pila and rila on BRAX; 
         --data-manifest <downstream manifest> --labels <label set> --dataset <downstream dataset> <its root> \
         [--train-subset N]
 
+On CheXchoNet and MIDRC SCCM VIRUS, whose labels depend on age and sex, `python -m
+protossl_rad.tools.age_sex_baseline` probes age and sex alone on the same images, as the reference a bank has to beat
+(`experiments/mcrnb-nonoverlap-val.sh`).
+
 ### Checkpoint selection
 
 The MCRN models' released checkpoint is picked on downstream validation AUROC, as RAD-DINO did, by one rule fixed in
@@ -114,7 +118,7 @@ augmentation as SupProto MCR, batch 80 on the job's GPU. `experiments/mcr-transf
 
 Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,
-PadChest), each with a data manifest recipe (docs/data-manifests.md).
+PadChest, CheXchoNet, MIDRC SCCM VIRUS), each with a data manifest recipe (docs/data-manifests.md).
 
 ### Matching after a projection
 
