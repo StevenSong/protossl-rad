@@ -25,19 +25,19 @@ recipes:
                         the pretrain-nih-brax recipe with only the images tagged frontal, in every split (lateral and
                         other left out: BRAX's untagged images, ReXGradient's and MIMIC-CXR's other)
   brax                  BRAX (role downstream): the frontal images >= 518 px, ProtoSSL's stratified patient split and
-                        nested training subsets over exactly these; label sets brax-overlap and brax-non-overlap = the
-                        release spreadsheet's labels
+                        nested training subsets over exactly these; label sets brax-overlap, brax-non-overlap and brax
+                        (both) = the release spreadsheet's labels
   google-four-findings  ChestX-ray14 (role downstream): the images of Google's expert labels (linked into the dataset
                         root at derived/nih-google-labels), test = Google's test set, Google's validation patients
                         split into train and val, nested training subsets; label set google-four-findings = Google's
                         adjudicated labels
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
                         training images split into train and val, nested training subsets; label sets
-                        vindr-overlap and vindr-non-overlap = the radiologists' image labels (training images:
-                        majority of 3 readers)
+                        vindr-overlap, vindr-non-overlap and vindr (both) = the radiologists' image labels (training
+                        images: majority of 3 readers)
   padchest              PadChest (role downstream): the physician-labelled frontal images >= 518 px, ProtoSSL's
-                        stratified patient split and nested training subsets; label sets padchest-overlap and
-                        padchest-non-overlap = the release table's labels
+                        stratified patient split and nested training subsets; label sets padchest-overlap,
+                        padchest-non-overlap and padchest (both) = the release table's labels
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -420,10 +420,12 @@ def overlap_mapping(mapping: dict[str, str]) -> dict[str, str]:
 
 
 def downstream_label_sets(dataset: str, entry: dict, overlap: dict[str, str], non_overlap: list[str]) -> dict:
-    # a downstream dataset's two label sets, <dataset>-overlap and <dataset>-non-overlap, over the same source
+    # a downstream dataset's label sets over the same source: <dataset>-overlap, <dataset>-non-overlap and their union
+    # <dataset>, its own set because transfer assigns prototypes per label set
     return {
         f"{dataset}-overlap": {"label_names": list(overlap_mapping(overlap)), **entry},
         f"{dataset}-non-overlap": {"label_names": list(non_overlap), **entry},
+        dataset: {"label_names": [*overlap, *non_overlap], **entry},
     }
 
 

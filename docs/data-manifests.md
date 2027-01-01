@@ -81,9 +81,9 @@ label sets of one manifest.
 | `pretrain-nih` | pretrain | `pretrain`'s images plus every frontal ChestX-ray14 image with short edge ≥ 518 px, all in train | `intersection10`: the 10 CheXbert labels ChestX-ray14's own labels cover; LaB-RAG's export for the three, ChestX-ray14's `Finding Labels` mapped onto them |
 | `pretrain-nih-brax` | pretrain | `pretrain-nih`'s datasets plus every BRAX image of its spreadsheet, all in train; every view (frontal, lateral, other) in every split, short edge ≥ 518 px, long / short edge ≤ 5, studies with a report label | `intersection10`, BRAX's labels its spreadsheet's CheXpert labeller labels per study |
 | `pretrain-nih-brax-frontal` | pretrain | `pretrain-nih-brax`'s images tagged frontal, in every split: lateral and other left out | `intersection10`, as `pretrain-nih-brax` |
-| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`: the release spreadsheet's labels |
-| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`: the radiologists' image labels |
-| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`: the release table's labels |
+| `brax` | downstream | BRAX: frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets over exactly these images | `brax-overlap`, `brax-non-overlap`, `brax` (both): the release spreadsheet's labels |
+| `vindr` | downstream | VinDr-CXR: every labelled image; test = the official test set, the official training images split into train and val; nested training subsets | `vindr-overlap`, `vindr-non-overlap`, `vindr` (both): the radiologists' image labels |
+| `padchest` | downstream | PadChest: physician-labelled, frontal, short edge ≥ 518 px; ProtoSSL's stratified patient split and nested training subsets | `padchest-overlap`, `padchest-non-overlap`, `padchest` (both): the release table's labels |
 | `google-four-findings` | downstream | ChestX-ray14: the images of Google's expert labels; test = Google's test set, Google's validation patients split into train and val; nested training subsets | `google-four-findings`: Google's adjudicated labels (`derived/nih-google-labels`) |
 
 A pretrain manifest lists only pretraining datasets, and a downstream one only downstream datasets
@@ -256,6 +256,10 @@ normal isn't a finding and is in neither set. Each dataset keeps its own label n
 within a dataset. The split and the subsets still stratify on the older manifests' classes, so these manifests'
 `data.csv` is byte-identical to brax-v1's, vindr-v2's and padchest-v2's.
 
+vindr-v4 and padchest-v4 are the v3s plus one label set each, `vindr` (18) and `padchest` (31): the union of the
+dataset's overlap and non-overlap labels, in that order. It is a label set of its own because transfer assigns
+prototypes per label set, so a union result can't be averaged from the two.
+
 ### google-four-findings
 
 Google's ChestX-ray14 expert labels (Majkowska et al., Radiology 2019) cover four findings: fracture, pneumothorax,
@@ -369,11 +373,12 @@ and emphysema 94 (non-overlap), and consolidation 100 (overlap).
 
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
 the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1,
-mcrnb-frontal-v1, brax-v1, google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3 and padchest-v3, each
-followed by a verify job, and skips those already built. The v2s add training subsets to the v1s (built at 99051ad, same
-images, splits and labels), which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3
+mcrnb-frontal-v1, brax-v1, google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3, padchest-v3, vindr-v4 and
+padchest-v4, each followed by a verify job, and skips those already built. The v2s add training subsets to the v1s
+(built at 99051ad, same images, splits and labels), which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3
 redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build
-commits.
+commits. vindr-v4 and padchest-v4 add the union label set to the v3s (same `data.csv`), and brax-v2 and the v3s
+re-derive only at theirs.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), cached on every node; a node without it builds it, which reads every PNG header. It prints `provenance.json`'s

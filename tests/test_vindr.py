@@ -134,9 +134,10 @@ def test_vindr_build_open_verify(vindr_root, tmp_path, capsys, monkeypatch):
     paths = {"vindr-cxr": vindr_root}
     tool.build(argparse.Namespace(out=str(out), recipe="vindr", report_labels=None, allow_dirty=True), paths)
     m = open_data_manifest(str(out))
-    assert sorted(m.label_sets) == ["vindr-non-overlap", "vindr-overlap"]
+    assert sorted(m.label_sets) == ["vindr", "vindr-non-overlap", "vindr-overlap"]
     assert m.label_set("vindr-overlap")["label_names"] == list(OVERLAP)
     assert m.label_set("vindr-non-overlap")["label_names"] == NON_OVERLAP and "No finding" not in OVERLAP
+    assert m.label_set("vindr")["label_names"] == [*OVERLAP, *NON_OVERLAP]
     for split in ("train", "val", "test"):
         for label_set in m.label_sets:
             ds = ManifestCXRDataset(

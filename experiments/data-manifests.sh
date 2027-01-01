@@ -8,7 +8,9 @@
 # its one label set intersection10 is the CheXbert labels NIH's own labels cover. brax-v2, vindr-v3 and padchest-v3,
 # for the MCRN models, are brax-v1's, vindr-v2's and padchest-v2's images, splits and subsets with the label sets
 # <dataset>-overlap / <dataset>-non-overlap redefined against intersection10 (No Finding dropped; BRAX split in two);
-# their data.csv must be byte-identical to the older one's. mcrnb-v1 (recipe pretrain-nih-brax, dataset MCRNB) is
+# their data.csv must be byte-identical to the older one's. vindr-v4 and padchest-v4 are the v3s (data.csv
+# byte-identical again) plus the label set <dataset>, the union of the two. mcrnb-v1 (recipe pretrain-nih-brax,
+# dataset MCRNB) is
 # mcrn-v1's datasets plus every BRAX image (all train, BRAX leaves downstream), every view (frontal, lateral, other)
 # in every split, the report filter kept; label set intersection10 with BRAX's spreadsheet labels per study.
 # mcrnb-frontal-v1 (recipe pretrain-nih-brax-frontal) is mcrnb-v1's images tagged frontal, in every split (lateral and
@@ -51,4 +53,6 @@ manifest padchest-v2 padchest "" "--dataset padchest $CXR/padchest"
 manifest brax-v2 brax "" "--dataset brax $CXR/brax"
 manifest vindr-v3 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v3 padchest "" "--dataset padchest $CXR/padchest"
+manifest vindr-v4 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
+manifest padchest-v4 padchest "" "--dataset padchest $CXR/padchest"
 echo "${ids# }"
