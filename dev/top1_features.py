@@ -107,6 +107,10 @@ for _crops, _v in {"4x294": "v1-34136", "4x196": "v1-34138"}.items():
 # band on the training crops), aimed at the scanner; final only
 MODELS["protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug-ep020"] = (
     DINO + "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug/learn-prototypes/v1-34168/protossl_export.pth", {})
+# one change against the run without the token KoLeo: global crops of 80 to 100% of the image instead of 50 to 100%, aimed
+# at the edges of the lungs; final only
+MODELS["protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-global-scale-0.8-ep020"] = (
+    DINO + "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-global-scale-0.8/learn-prototypes/v1-34169/protossl_export.pth", {})
 # SupProto MCRNB's val-selected checkpoint, latent bank (the 12-20 decomposition has it in bf16)
 MODELS["supproto-mcrnb-ep038"] = (
     RUNS + "supproto-mcrnb/learn-prototypes-supervised/v1-33746/protossl_export_epoch038.pth", {})
@@ -120,7 +124,8 @@ ROTATED = []
 for _name in ("protossl-mcrnb-frontal-20ep-m0.998-ep020", "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-ep020",
               "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x294-ep020",
               "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020",
-              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug-ep020", "supproto-mcrnb-ep038",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug-ep020",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-global-scale-0.8-ep020", "supproto-mcrnb-ep038",
               "supproto-mcrnb-frontal-20ep-ep020"):
     MODELS[f"{_name}-rotated"] = MODELS[_name]
     ROTATED.append(f"{_name}-rotated")
