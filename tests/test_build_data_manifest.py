@@ -150,13 +150,11 @@ def test_brax_build_open_verify(brax_root, tmp_path, capsys, monkeypatch):  # no
 
 @pytest.mark.parametrize("m", [_brax_dataset, _vindr_dataset, _padchest_dataset], ids=lambda m: m.__name__)
 def test_downstream_overlap_against_intersection10(m):
-    # overlap labels map to SupProto MCRN's labels, the two sets are disjoint, and the split stratifies on both
+    # overlap labels map to SupProto MCRN's labels, and the two sets are disjoint
     assert set(m.OVERLAP.values()) <= set(_chestxray14_dataset.CHEXBERT_FROM_NIH) and tool.OVERLAP_LABEL_SET == (
         "intersection10"
     )
     assert not set(m.OVERLAP) & set(m.NON_OVERLAP) and len(set(m.NON_OVERLAP)) == len(m.NON_OVERLAP)
-    stratified = CHEXBERT_LABELS if m is _brax_dataset else m.STRATIFY_LABELS
-    assert set(m.OVERLAP) | set(m.NON_OVERLAP) <= set(stratified)
     with pytest.raises(ValueError, match="not intersection10 labels"):
         tool.overlap_mapping({**m.OVERLAP, "x": "Fracture"})
 

@@ -10,7 +10,7 @@ from pydicom.pixels import get_decoder  # noqa: E402
 from pydicom.uid import ExplicitVRLittleEndian, JPEGLosslessSV1  # noqa: E402
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, ManifestCXRDataset, open_data_manifest  # noqa: E402
-from protossl_rad.datasets.cxr import _cxr_image_io, _midrc_dataset  # noqa: E402
+from protossl_rad.datasets.cxr import _cxr_image_io, _downstream_rules, _midrc_dataset  # noqa: E402
 from protossl_rad.datasets.cxr._cxr_image_io import image_reader, read_dicom_image, read_midrc_image  # noqa: E402
 from protossl_rad.datasets.cxr._midrc_dataset import (  # noqa: E402
     CASES_FILE,
@@ -84,7 +84,7 @@ def test_read_midrc_image(tmp_path, monkeypatch):
 def midrc_root(tmp_path, monkeypatch):
     # clinical/ (the case table) and images/<case>/<study>/<series>/<image>.dcm: per case a tagged or untagged frontal;
     # the first cases also have one image of every kind that is left out
-    monkeypatch.setattr(_midrc_dataset, "MIN_CASES", 20)
+    monkeypatch.setattr(_downstream_rules, "MAX_CI_HALF_WIDTH", 0.2)
     monkeypatch.setattr(_midrc_dataset, "TRAIN_SUBSET_SIZES", (96, 48))
     monkeypatch.setattr(_midrc_dataset, "LATERAL_IMAGES", frozenset(["1.3.0.16"]))
     monkeypatch.setattr(_midrc_dataset, "CORRUPT_IMAGES", frozenset(["1.3.0.18"]))
@@ -109,12 +109,13 @@ def midrc_root(tmp_path, monkeypatch):
             uid = f"1.3.{c}.{i if i == 0 else 9 + i}"
             tags = {"Modality": "DX", "BodyPartExamined": "CHEST", "PatientAge": f"{20 + c % 70:03d}Y", **kind}
             tags |= {"PatientID": case, "StudyInstanceUID": f"1.1.{c}", "SOPInstanceUID": uid}
+            tags |= {"StudyDate": "19600101", "StudyTime": "120000"}
             tags |= {"PatientAge": ""} if c in (3, 4) else {}
             pixels = np.full((20, 24), 100 + c)
             write_dicom(
                 tmp_path / "images" / case / f"1.1.{c}" / f"1.2.{c}.{i}" / f"{uid}.dcm", pixels, (200, 400), **tags
             )
-        listed = [n for n in [*CONDITIONS, "COVID-19"] if rng.random() < 0.3] + ["Rare"] * (c == 7)
+        listed = [n for n in [*CONDITIONS, "COVID-19"] if rng.random() < 0.3] + ["Rare"] * (c % 50 == 7)
         listed += listed[:1]  # the portal repeats some
         age = {1: 12, 2: None, 3: None, 4: 50}.get(c, 20 + c % 70)
         conditions = [{"condition_name": n} for n in listed] or None
@@ -168,7 +169,7 @@ def test_derive_midrc_images(midrc_root, monkeypatch):
         subset = images.index[(images["train_subset"] <= size).fillna(False).astype(bool)]
         assert len(subset) == size and (labels.loc[subset].sum() > 0).all()
     # the label set must be what the cutoff gives
-    monkeypatch.setattr(_midrc_dataset, "MIN_CASES", 1)
+    monkeypatch.setattr(_downstream_rules, "MAX_CI_HALF_WIDTH", 1)
     with pytest.raises(ValueError, match="'Rare'"):
         derive_midrc_images(midrc_root, min_short_edge=20)
 

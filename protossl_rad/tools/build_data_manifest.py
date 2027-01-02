@@ -31,6 +31,9 @@ recipes:
                         root at derived/nih-google-labels), test = Google's test set, Google's validation patients
                         split into train and val, nested training subsets; label set google-four-findings = Google's
                         adjudicated labels
+
+the recipes below keep the first image of each patient in val and test and of each study in train, and their label sets
+are every label whose test AUROC has a 95% CI within +-.10 (protossl_rad.datasets.cxr._downstream_rules):
   vindr                 VinDr-CXR (role downstream): its labelled images, test = the official test set, the official
                         training images split into train and val, nested training subsets; label sets
                         vindr-overlap, vindr-non-overlap and vindr (both) = the radiologists' image labels (training
@@ -43,7 +46,10 @@ recipes:
                         release's echo labels SLVH and DLV
   midrc-sccm-virus      MIDRC Open-A1_SCCM_VIRUS (role downstream): the adults' frontal chest images >= 518 px, ProtoSSL's
                         stratified split by case and nested training subsets; label set midrc-sccm-virus = the
-                        comorbidities of >= 90 kept cases, from the portal's case table
+                        comorbidities of the portal's case table
+  covid-19-ny-sbu       COVID-19-NY-SBU (role downstream): the adults' frontal chest images >= 518 px of the patients
+                        whose comorbidities are all known, ProtoSSL's stratified patient split and nested training
+                        subsets; label set covid-19-ny-sbu = the comorbidities of the clinical table
 
     python -m protossl_rad.tools.build_data_manifest build --recipe pretrain --out DIR \\
         --dataset mimic-cxr /path/to/mimic-cxr --report-labels mimic-cxr /path/to/labels/mimic ...
@@ -78,8 +84,10 @@ from protossl_rad.datasets.cxr import (
     _chestxray14_dataset,
     _chexchonet_dataset,
     _data_manifest,
+    _downstream_rules,
     _midrc_dataset,
     _midrc_image_lists,
+    _nysbu_dataset,
     _padchest_dataset,
     _splits,
     _vindr_dataset,
@@ -539,6 +547,23 @@ class GoogleFourFindingsRecipe(DownstreamRecipe):
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
+def kept_images_rule(order: str) -> dict:
+    # `_downstream_rules.keep_first_images`, recorded
+    return {
+        "train": "the first image of each study",
+        "val_test": "the first image of each patient",
+        "first": f"{order}, then the image id",
+        "applied": "after the split, before the training subsets",
+    }
+
+
+# `_downstream_rules.check_scorable_labels`, recorded
+LABEL_SELECTION = (
+    "every label whose test AUROC has a 95% CI within +-"
+    f"{_downstream_rules.MAX_CI_HALF_WIDTH}, whatever its true value (Hanley and McNeil, the kept test images)"
+)
+
+
 class VindrRecipe(DownstreamRecipe):
     name = "vindr"
     dataset = "vindr-cxr"
@@ -581,9 +606,10 @@ class VindrRecipe(DownstreamRecipe):
                 "overlap": f"maps to a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels) by the CheXpert labeller's "
                 f"mention phrases; VinDr label -> {OVERLAP_LABEL_SET} label",
                 "overlap_mapping": m.OVERLAP,
-                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (Rib fracture: Fracture; Aortic enlargement: "
-                "Enlarged Cardiomediastinum's 'contour')",
-                "dropped": "< 10 test positives, the catch-alls Other lesion / Other disease(s), and No finding",
+                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (Aortic enlargement: Enlarged "
+                "Cardiomediastinum's 'contour')",
+                "selection": LABEL_SELECTION,
+                "excluded": f"{m.EXCLUDED_LABELS} (the catch-alls, and not a finding)",
             },
             "image_reader": "_cxr_image_io.read_dicom_image (decoded into the image cache)",
         }
@@ -623,22 +649,22 @@ class PadchestRecipe(DownstreamRecipe):
                 "age_bins": _splits.AGE_BINS,
             },
             "train_subsets": {
-                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per STRATIFY_LABELS "
-                "label held out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the "
-                "largest",
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label of the "
+                "label sets held out, the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into "
+                "the largest",
                 "sizes": list(m.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
-            "val_test": "all kept images of each patient",
+            "kept_images": kept_images_rule("by study date"),
             "labels": {
                 "raw": "1 when the term is in the image's label list (terms stripped of whitespace), else 0",
-                "selection": ">= 185 physician-labelled frontal images; PadChest's own names; not normal",
-                "overlap": f"maps to a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels): mention phrases, calcified "
-                f"granuloma semantically; PadChest label -> {OVERLAP_LABEL_SET} label",
+                "selection": LABEL_SELECTION,
+                "excluded": f"{m.NOT_FINDINGS} (about the study, not findings)",
+                "overlap": f"maps to a {OVERLAP_LABEL_SET} label (SupProto MCRN's labels): mention phrases or a "
+                f"synonym of one; PadChest label -> {OVERLAP_LABEL_SET} label",
                 "overlap_mapping": m.OVERLAP,
-                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (fractures, devices, vascular hilar enlargement "
-                "included)",
-                "excluded": "pseudonodule and tuberculosis sequelae (literal phrase matches only)",
+                "non_overlap": f"maps to no {OVERLAP_LABEL_SET} label (fractures, devices, vascular hilar enlargement, "
+                "and the literal phrase matches pseudonodule and tuberculosis sequelae included)",
             },
         }
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
@@ -678,15 +704,23 @@ class ChexchonetRecipe(DownstreamRecipe):
                 "sizes": list(m.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
-            "val_test": "all kept images of each patient",
+            "kept_images": kept_images_rule("by cxr_time_offset"),
             "labels": {
                 "raw": "the release's binary labels, from echocardiograms within 12 months of the CXR",
                 "columns": m.LABELS,
+                "selection": LABEL_SELECTION,
                 "excluded": "composite_slvh_dlv (the union of the two)",
             },
         }
         label_sets = {"chexchonet": {"label_names": list(m.LABELS), **entry}}
         return Derived(table=table[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
+# `_downstream_rules.exposure_order`, recorded
+DICOM_ORDER = (
+    "by StudyDate, then the acquisition date and time (the study's where there is no acquisition date), then the "
+    "content date and time, which put a standard image before its line-enhanced copy"
+)
 
 
 class MidrcRecipe(DownstreamRecipe):
@@ -728,16 +762,63 @@ class MidrcRecipe(DownstreamRecipe):
                 "sizes": list(m.TRAIN_SUBSET_SIZES),
                 "seed": _splits.SUBSET_SEED,
             },
-            "val_test": "all kept images of each case",
+            "kept_images": kept_images_rule(DICOM_ORDER),
             "labels": {
                 "raw": "1 when the case table lists the condition for the case, else 0 (ASSUMED absent: the portal "
                 "stores no negatives)",
-                "selection": f">= {m.MIN_CASES} kept cases: >= 36 test positives, a 95% CI of the test AUROC within "
-                "+-.10 whatever its true value",
+                "selection": LABEL_SELECTION,
                 "excluded": f"{m.EXCLUDED_CONDITIONS} (the registry's entry criterion, not a comorbidity)",
             },
         }
         label_sets = {"midrc-sccm-virus": {"label_names": list(m.CONDITIONS), **entry}}
+        return Derived(table=table.assign(dataset=self.dataset)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
+
+
+class NysbuRecipe(DownstreamRecipe):
+    name = dataset = "covid-19-ny-sbu"
+    metadata = (_nysbu_dataset.CLINICAL_FILE,)
+
+    def derive(self, dataset_paths: dict[str, str], root: Path) -> Derived:
+        m = _nysbu_dataset
+        path = dataset_paths[self.dataset]
+        table, left_out = m.derive_nysbu_images(path, min_short_edge=PRETRAIN_MIN_SHORT_EDGE)
+        source = {
+            "root": "dataset",
+            "path": m.CLINICAL_FILE,
+            "reader": "ny-sbu-comorbidities",
+            "reader_args": {},
+            "files": {m.CLINICAL_FILE: file_sha256(Path(path) / m.CLINICAL_FILE)},
+        }
+        entry = {"key": "patient_id", "coding": "binary", "encoding": BINARY, "datasets": {self.dataset: source}}
+        rules = {
+            "images": "CR and DX chest images of the patients whose comorbidities (all of `columns`) are known",
+            "left_out": left_out,
+            "views": "frontal by ViewPosition",
+            "min_short_edge": f"{PRETRAIN_MIN_SHORT_EDGE} (DICOM Rows / Columns)",
+            "min_age": m.MIN_AGE,
+            "split": {
+                "method": "ProtoSSL's PTB-XL stratifier over patients (_splits.stratify_groups) on the images not left "
+                "out",
+                "classes": "every comorbidity of `columns`, age bins, sex; per patient the max over its images",
+                "fractions": m.SPLIT_FRACTIONS,
+                "seed": m.SPLIT_SEED,
+                "age_bins": _splits.AGE_BINS,
+            },
+            "train_subsets": {
+                "method": "ProtoSSL's nested subsets (_splits.nested_train_subsets): one positive per label held out, "
+                "the rest stratified by age bin x sex, a stratum with < 2 rows left pooled into the largest",
+                "sizes": list(m.TRAIN_SUBSET_SIZES),
+                "seed": _splits.SUBSET_SEED,
+            },
+            "kept_images": kept_images_rule(DICOM_ORDER),
+            "labels": {
+                "raw": "the clinical table's comorbidities, abstracted from the chart: Yes (heart failure: HFpEF or "
+                "HFrEF) -> 1, No -> 0",
+                "columns": m.COMORBIDITIES,
+                "selection": LABEL_SELECTION,
+            },
+        }
+        label_sets = {self.dataset: {"label_names": list(m.LABELS), **entry}}
         return Derived(table=table.assign(dataset=self.dataset)[DATA_COLUMNS], label_sets=label_sets, rules=rules)
 
 
@@ -752,6 +833,7 @@ RECIPES = {
     "padchest": PadchestRecipe(),
     "chexchonet": ChexchonetRecipe(),
     "midrc-sccm-virus": MidrcRecipe(),
+    "covid-19-ny-sbu": NysbuRecipe(),
 }
 
 

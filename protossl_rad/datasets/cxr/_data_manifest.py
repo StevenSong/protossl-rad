@@ -70,6 +70,7 @@ DOWNSTREAM_DATASETS: list[str] = [
     "padchest",
     "chexchonet",
     "midrc-sccm-virus",
+    "covid-19-ny-sbu",
 ]
 
 

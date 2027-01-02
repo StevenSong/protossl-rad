@@ -21,8 +21,9 @@ from ._rexgradient_dataset import RexGradientDataset
 # source datasets read from their own metadata: what data manifest recipes select from
 # (protossl_rad.tools.build_data_manifest) and what the cache and probe tools read. runs read data manifests
 # (`open_data_manifest`, `make_manifest_dataset`); the downstream datasets (BRAX, ChestX-ray14, VinDr-CXR, PadChest,
-# CheXchoNet, MIDRC SCCM VIRUS) are read by their recipes only (`_brax_dataset`, `_chestxray14_dataset`,
-# `_vindr_dataset`, `_padchest_dataset`, `_chexchonet_dataset`, `_midrc_dataset`)
+# CheXchoNet, MIDRC SCCM VIRUS, COVID-19-NY-SBU) are read by their recipes only (`_brax_dataset`,
+# `_chestxray14_dataset`, `_vindr_dataset`, `_padchest_dataset`, `_chexchonet_dataset`, `_midrc_dataset`,
+# `_nysbu_dataset`)
 DATASETS: dict[str, Type[BaseCXRDataset]] = {
     "chexpert": ChexpertDataset,
     "chexpertplus": ChexpertPlusDataset,

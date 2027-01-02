@@ -13,6 +13,8 @@ dependencies = ["torch", "torchvision", "numpy", "pandas", "pillow", "tqdm", "sc
 
 [project.optional-dependencies]
 dicom = ["pydicom", "pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg"]
+# COVID-19-NY-SBU's clinical table
+parquet = ["pyarrow"]
 # downstream prototype assignment (scipy.optimize.linear_sum_assignment)
 downstream = ["scipy"]
 

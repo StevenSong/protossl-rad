@@ -82,7 +82,11 @@ def read_midrc_image(path: str) -> Image.Image:
 
 # dataset name -> its source image reader, for datasets whose files read_cxr_image can't read (a module-level function,
 # picklable into cache workers). a change to what a reader returns needs a CACHE_VERSION bump
-IMAGE_READERS = {"vindr-cxr": read_dicom_image, "midrc-sccm-virus": read_midrc_image}
+IMAGE_READERS = {
+    "vindr-cxr": read_dicom_image,
+    "midrc-sccm-virus": read_midrc_image,
+    "covid-19-ny-sbu": read_dicom_image,
+}
 
 
 def image_reader(name: str):

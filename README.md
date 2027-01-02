@@ -118,7 +118,7 @@ augmentation as SupProto MCR, batch 80 on the job's GPU. `experiments/mcr-transf
 
 Downstream datasets go in
 `protossl_rad.datasets.cxr.DOWNSTREAM_DATASETS` (BRAX, ChestX-ray14 with Google's expert labels, VinDr-CXR,
-PadChest, CheXchoNet, MIDRC SCCM VIRUS), each with a data manifest recipe (docs/data-manifests.md).
+PadChest, CheXchoNet, MIDRC SCCM VIRUS, COVID-19-NY-SBU), each with a data manifest recipe (docs/data-manifests.md).
 
 ### Matching after a projection
 

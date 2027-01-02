@@ -9,7 +9,7 @@ from pydicom.dataset import Dataset, FileMetaDataset  # noqa: E402
 from pydicom.uid import ExplicitVRLittleEndian, SecondaryCaptureImageStorage, generate_uid  # noqa: E402
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, ManifestCXRDataset, open_data_manifest  # noqa: E402
-from protossl_rad.datasets.cxr import _vindr_dataset  # noqa: E402
+from protossl_rad.datasets.cxr import _downstream_rules, _vindr_dataset  # noqa: E402
 from protossl_rad.datasets.cxr._cxr_image_io import image_reader, read_dicom_image  # noqa: E402
 from protossl_rad.datasets.cxr._vindr_dataset import (  # noqa: E402
     LABEL_FILES,
@@ -23,6 +23,7 @@ from protossl_rad.datasets.cxr._vindr_dataset import (  # noqa: E402
 from protossl_rad.tools import build_data_manifest as tool  # noqa: E402
 
 LABELS = STRATIFY_LABELS + ["Other lesion"]
+RARE = ["Pneumothorax", "Mediastinal shift", "Rib fracture"]  # too rare in test for the label sets
 N_TRAIN, N_TEST = 200, 60
 
 
@@ -70,7 +71,8 @@ def vindr_root(tmp_path):
         for i in range(n):
             image_id = f"{split[:2]}{i:04d}"
             write_dicom(root / split / f"{image_id}.dicom", np.full((20, 24), i), window=(50, 100))
-            truth = {label: int(rng.random() < 0.2) for label in LABELS}
+            truth = {label: int(rng.random() < 0.35) for label in LABELS}
+            truth |= {label: int(i % 20 == 0) for label in RARE}
             if split == "test":
                 rows[split].append({"image_id": image_id, **truth})
                 continue
@@ -88,6 +90,7 @@ def vindr_root(tmp_path):
 def toy_subset_sizes(monkeypatch):
     # the toy train split has 160 images, up to 19 of them held out (one positive per label)
     monkeypatch.setattr(_vindr_dataset, "TRAIN_SUBSET_SIZES", (96, 48))
+    monkeypatch.setattr(_downstream_rules, "MAX_CI_HALF_WIDTH", 0.25)
 
 
 def test_vindr_is_downstream_only():

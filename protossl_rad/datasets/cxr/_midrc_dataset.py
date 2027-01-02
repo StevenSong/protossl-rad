@@ -6,6 +6,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from ...defines import canonical_view
+from ._downstream_rules import ORDER_COLUMNS, ORDER_TAGS, check_scorable_labels, exposure_order, keep_first_images
 from ._midrc_image_lists import CORRUPT_IMAGES, LATERAL_IMAGES
 from ._splits import demographic_classes, demographic_train_subsets, stratified_group_splits
 
@@ -18,10 +19,8 @@ from ._splits import demographic_classes, demographic_train_subsets, stratified_
 CASES_FILE = "clinical/MIDRC_Cases_table.json"
 MANIFEST_FILE = "clinical/MIDRC_case_manifest.json"
 IMAGES_DIR = "images"
-# the label set, MIDRC's own names, most frequent first: every condition of >= MIN_CASES kept cases (the derivation
-# checks it), except EXCLUDED_CONDITIONS. 40% of 90 cases = 36 test positives give a 95% CI of the test AUROC within
-# +-.10 whatever its true value (Hanley and McNeil, one image per case), fixed before any model read the data
-MIN_CASES = 90
+# the label set, MIDRC's own names, most frequent first: every condition that can be scored on the test cases
+# (`_downstream_rules.check_scorable_labels`), except EXCLUDED_CONDITIONS
 CONDITIONS = [
     "Hypertension",
     "Dyslipidemia/Hyperlipidemia",
@@ -57,7 +56,7 @@ UNKNOWN_AGE = 90
 SPLIT_FRACTIONS = {"train": 0.5, "val": 0.1, "test": 0.4}
 SPLIT_SEED = 0
 # ProtoSSL's nested training subsets (`_splits.nested_train_subsets`, a positive of each condition held out, age bin x
-# sex) of the training images: powers of 2 from 256 below the full split (~2,600 images)
+# sex) of the training images: powers of 2 from 256 below the full split (~2,250 images)
 TRAIN_SUBSET_SIZES = (2048, 1024, 512, 256)
 HEADER_TAGS = [
     "Modality",
@@ -74,6 +73,7 @@ HEADER_TAGS = [
     "BitsAllocated",
     "Rows",
     "Columns",
+    *ORDER_TAGS,
 ]
 
 
@@ -120,8 +120,8 @@ def _years(age: str | None) -> float:
 def read_midrc_images(dataset_path: str) -> pd.DataFrame:
     """
     :returns: one row per image on disk: image_id, patient_id (the case), study_id, view_raw (ViewPosition), view,
-        rel_path, width, height, age (the case table's, else the DICOMs', else UNKNOWN_AGE), sex and `excluded`, why a
-        data manifest leaves the image out ("" = it doesn't)
+        rel_path, width, height, age (the case table's, else the DICOMs', else UNKNOWN_AGE), sex, ORDER_COLUMNS
+        (when it was taken) and `excluded`, why a data manifest leaves the image out ("" = it doesn't)
     """
     root = Path(dataset_path)
     paths = sorted((root / IMAGES_DIR).glob("*/*/*/*.dcm"))
@@ -158,6 +158,7 @@ def read_midrc_images(dataset_path: str) -> pd.DataFrame:
     age = pd.to_numeric(cases["age_at_index"]).reindex(dicom_age.index).fillna(dicom_age).fillna(UNKNOWN_AGE)
     df["age"], df["sex"] = df["patient_id"].map(age), df["patient_id"].map(cases["sex"])
 
+    df = df.join(exposure_order(raw))
     color = (raw["SamplesPerPixel"] != "1") | (raw["BitsAllocated"] != "16")
     reasons = {  # the first that applies
         "not CR or DX": ~raw["Modality"].isin(["CR", "DX"]),
@@ -177,10 +178,11 @@ def read_midrc_images(dataset_path: str) -> pd.DataFrame:
 def derive_midrc_images(dataset_path: str, *, min_short_edge: int) -> tuple[pd.DataFrame, dict[str, int]]:
     """
     the images of a MIDRC SCCM VIRUS data manifest: the adults' frontal chest images with a short edge >=
-    min_short_edge (DICOM Rows / Columns), split by case (`SPLIT_FRACTIONS`), nested training subsets
-    (`TRAIN_SUBSET_SIZES`), both stratified on CONDITIONS, which must be the conditions of >= MIN_CASES of the kept
-    cases. every one of them has a positive in every split
-    :returns: one row per image, the data manifest's DATA_COLUMNS, and the number of images left out by reason
+    min_short_edge (DICOM Rows / Columns), split by case (`SPLIT_FRACTIONS`), then the first of each case in val and
+    test and of each study in train (`keep_first_images`), nested training subsets of those (`TRAIN_SUBSET_SIZES`),
+    both stratified on CONDITIONS. checks that they are the ones that can be scored (`check_scorable_labels`)
+    :returns: one row per image, the data manifest's DATA_COLUMNS, and the number of images left out by reason (before
+        the first ones are kept)
     """
     images = read_midrc_images(dataset_path)
     small = images[["width", "height"]].min(axis=1) < min_short_edge
@@ -188,16 +190,12 @@ def derive_midrc_images(dataset_path: str, *, min_short_edge: int) -> tuple[pd.D
     left_out = images.loc[images["excluded"] != "", "excluded"].value_counts().sort_index().to_dict()
     images = images[images["excluded"] == ""].reset_index(drop=True)
     labels = read_midrc_conditions(str(Path(dataset_path) / CASES_FILE))
-    cases = labels.loc[images["patient_id"].unique()].sum().drop(EXCLUDED_CONDITIONS, errors="ignore")
-    frequent = set(cases.index[cases >= MIN_CASES])
-    if frequent != set(CONDITIONS):
-        raise ValueError(f"the conditions of >= {MIN_CASES} cases differ from CONDITIONS: {frequent ^ set(CONDITIONS)}")
     positives = (labels.loc[images["patient_id"], CONDITIONS] == 1).set_axis(images.index)
     classes = pd.concat([positives, demographic_classes(images["age"], images["sex"])], axis=1)
     splits = stratified_group_splits(classes, images["patient_id"], SPLIT_FRACTIONS, seed=SPLIT_SEED)
     images["split"] = images["patient_id"].map(splits)
-    per_split = positives.groupby(images["split"]).sum()
-    if not (per_split > 0).all(axis=None) or len(per_split) != len(SPLIT_FRACTIONS):
-        raise ValueError(f"a condition has no positive in some split:\n{per_split}")
+    images = keep_first_images(images, ORDER_COLUMNS)
+    check_scorable_labels(labels, images, key="patient_id", label_names=CONDITIONS, excluded=EXCLUDED_CONDITIONS)
+    positives = (labels.loc[images["patient_id"], CONDITIONS] == 1).set_axis(images.index)
     images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images, {k: int(v) for k, v in left_out.items()}

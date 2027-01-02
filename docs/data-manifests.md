@@ -36,7 +36,7 @@ data, so the MIMIC DUA applies: never copy them to a public repo or an external 
 
 | column | meaning |
 |---|---|
-| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `chestx-ray14`, `brax`, `vindr-cxr`, `padchest`, `chexchonet`, `midrc-sccm-virus`), also its image cache directory |
+| `dataset` | the dataset's name (`mimic-cxr`, `rexgradient`, `chexpertplus`, `chestx-ray14`, `brax`, `vindr-cxr`, `padchest`, `chexchonet`, `midrc-sccm-virus`, `covid-19-ny-sbu`), also its image cache directory |
 | `image_id`, `patient_id`, `study_id` | ids, as the dataset's loader parses them from its release |
 | `split` | `train`, `val` or `test` |
 | `view_raw`, `view` | the release's view and its canonical view (`frontal`, `lateral`, `other`) |
@@ -262,6 +262,34 @@ vindr-v4 and padchest-v4 are the v3s plus one label set each, `vindr` (18) and `
 dataset's overlap and non-overlap labels, in that order. It is a label set of its own because transfer assigns
 prototypes per label set, so a union result can't be averaged from the two.
 
+vindr-v5 and padchest-v5 keep this definition of overlap, over the labels that can be scored (next section).
+
+### Downstream images and labels: one image per patient, scorable labels
+
+vindr-v5, padchest-v5, chexchonet-v2, midrc-sccm-virus-v2 and covid-19-ny-sbu-v1 share two rules
+(`protossl_rad.datasets.cxr._downstream_rules`). The older downstream manifests, brax and google-four-findings keep all
+of a patient's images and choose labels by counts.
+
+**Images.** Val and test keep the first image of each patient, as ProtoSSL's ECG datasets do, so a patient with a long
+stay doesn't outweigh the others. Train keeps the first image of each study. The rule is applied after the patient
+split, so the splits are those of the older manifests. "First" is by:
+
+- padchest: the study date
+- chexchonet: `cxr_time_offset` (each image is its own study, so train keeps all)
+- midrc-sccm-virus and covid-19-ny-sbu: the study date, then the acquisition date and time, then the content date and
+  time. Where a file has no acquisition date, its acquisition time is a 000000 placeholder, and the study's time is used.
+- vindr: nothing to choose, each image is its own patient (the release has no patient ids)
+
+Ties go to the lower image id. The content time matters for the two DICOM sets: some scanners (Carestream, GE) store
+an exposure twice, as the standard image and as a line-enhanced copy, and no header tag marks the copy. The copy is
+created later, so the rule leaves nearly all of them out without a cutoff on the pixels.
+
+**Labels.** A label set is every label of the source whose test AUROC has a 95% CI within ±0.10, whatever its true
+value (Hanley and McNeil, on the kept test images). The fewest positives that takes depend on the negatives: 35 of
+VinDr's 3,000 test images, 36 of MIDRC's 922, 38 of COVID-19-NY-SBU's 426. Only labels that aren't findings or are
+catch-alls are left out by name. The sets are written out in the code, and the build fails if the rule gives other
+labels.
+
 ### google-four-findings
 
 Google's ChestX-ray14 expert labels (Majkowska et al., Radiology 2019) cover four findings: fracture, pneumothorax,
@@ -310,9 +338,13 @@ The label sets keep VinDr's own label names and split them by whether they map t
   isn't an intersection10 label). Aortic enlargement is borderline: "contour" is one of Enlarged Cardiomediastinum's
   phrases, which isn't an intersection10 label either.
 
-No finding, labels with fewer than 10 test positives (Edema, Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged
-PA, Lung cavity) and the catch-alls Other lesion and Other disease(s) are in neither set. vindr-v1 and vindr-v2
-define overlap against chexbert14 instead: `vindr-overlap` (15) has No finding and Rib fracture too, and
+vindr-v5 drops Pneumothorax (18 test positives), Mediastinal shift (20) and Rib fracture (11), whose test AUROC can't
+be estimated within ±0.10: `vindr-overlap` has 12 labels, `vindr-non-overlap` 3, `vindr` 15. Its `data.csv` is
+vindr-v4's.
+
+Up to vindr-v4, No finding, labels with fewer than 10 test positives (Edema, Clavicle fracture, COPD, Lung cyst,
+Emphysema, Enlarged PA, Lung cavity) and the catch-alls Other lesion and Other disease(s) are in neither set. vindr-v1
+and vindr-v2 define overlap against chexbert14 instead: `vindr-overlap` (15) has No finding and Rib fracture too, and
 `vindr-non-overlap` (4) doesn't have Rib fracture.
 
 The images are decoded by `read_dicom_image` into the image cache: the modality rescale, then the file's linear VOI
@@ -336,7 +368,8 @@ test keep all of a patient's kept images. The training subsets are BRAX's method
 8192 down to 256. The
 16-bit PNGs span the full 16-bit range (display-windowed), so they are scaled linearly to 8 bits like ReXGradient's.
 
-Both label sets keep PadChest's own names and include only terms with ≥ 185 of these images:
+Up to padchest-v4, both label sets were a selection by hand of 31 of PadChest's terms, the rarest with 185 of these
+images (other terms as frequent were left out):
 
 - `padchest-overlap` (12): terms that map to an intersection10 label (see
   [Downstream overlap](#downstream-overlap-against-intersection10)). 11 match the CheXpert labeller's mention phrases:
@@ -359,8 +392,16 @@ The CheXpert labeller's `no_finding` phrases (copd, emphysema, kyphosis, granulo
 Finding and set no label, so they don't count as overlap. Two literal phrase matches are in neither set:
 pseudonodule ("nodule") and tuberculosis sequelae ("tube").
 
-Counts: 13,217 / 2,634 / 10,581 images (12,116 / 2,426 / 9,697 patients). The smallest test counts are goiter 74
-and emphysema 94 (non-overlap), and consolidation 100 (overlap).
+padchest-v5 has every term that can be scored but normal, unchanged and suboptimal study, 69 in all: the 31 and 38
+more. `padchest-overlap` (18) adds alveolar pattern (Lung Opacity, the phrase "airspace disease"), hilar congestion
+and heart insufficiency (Edema, "vascular congestion" and "heart failure"), pulmonary mass and granuloma (Lung
+Lesion), and pleural thickening (Pleural Other). `padchest-non-overlap` (51) has the others, pseudonodule and
+tuberculosis sequelae included. Some terms are close to each other (aortic elongation and its supra-aortic and
+descending forms, the pacing devices). Its training subsets hold out a positive of each of the 69.
+
+Counts of padchest-v4: 13,217 / 2,634 / 10,581 images (12,116 / 2,426 / 9,697 patients). padchest-v5: 13,033 / 2,426 /
+9,697 images of the same patients. Its rarest labels have 36 or 37 test positives, and val is thin for them (6 for
+superior mediastinal enlargement).
 
 ### chexchonet
 
@@ -382,8 +423,9 @@ large-scale structure. A few inverted films and laterals are left in.
 Patients are split 50 / 10 / 40 as PadChest's, on the two labels, age bins and sex, with training subsets nested from
 32768 down to 256.
 
-Counts: 35,654 / 7,336 / 28,584 images (12,355 / 2,458 / 9,876 patients). Positive images: SLVH 3,077 / 623 / 2,489,
-DLV 2,324 / 449 / 1,570. Positive patients in test: SLVH 891, DLV 459.
+Counts of chexchonet-v1: 35,654 / 7,336 / 28,584 images (12,355 / 2,458 / 9,876 patients). chexchonet-v2 has the same
+training images and one image per patient in val and test: 35,654 / 2,458 / 9,876. Its positive images: SLVH 3,077 /
+189 / 791, DLV 2,324 / 97 / 379.
 
 ### midrc-sccm-virus
 
@@ -399,10 +441,10 @@ The dataset root holds the portal's zips unpacked, without the CTs: `images/<cas
 taken as absent, also for the 315 kept cases with none. The share of cases without any falls with age, as it should,
 but that doesn't prove that the form was filled in for every case. State this with any result on these labels.
 
-The label set is every condition of at least 90 kept cases, 14 of them, in MIDRC's own names. 40% of 90 cases are 36
-test positives, which give a 95% CI of the test AUROC within ±0.10 whatever its true value (Hanley and McNeil, one
-image per case). The cutoff was fixed before any model read the data, and the build fails if the conditions it gives
-aren't `CONDITIONS`. COVID-19 is left out: it is the registry's entry criterion, not a comorbidity.
+The label set is every condition that can be scored (see
+[above](#downstream-images-and-labels-one-image-per-patient-scorable-labels)), 14 of them, in MIDRC's own names.
+midrc-sccm-virus-v1 had the same 14, as the conditions of at least 90 cases. COVID-19 is left out: it is the registry's
+entry criterion, not a comorbidity.
 
 Left out, of 5,633 CR and DX images: not frontal 228, under 18 years 42, not a chest image 40, screenshots (color or
 8-bit) 30, dual-energy bone and soft-tissue images 16, corrupt pixels 1. Half of the images have no ViewPosition.
@@ -413,13 +455,14 @@ cases have neither and count as 90: the table's ages stop at 89, so theirs are l
 The images are decoded by `read_midrc_image`: as VinDr's, and a file with a VOI lookup table and no window goes
 through the table. 38 films show inverted gray levels when displayed as their headers say, which no header field tells
 apart, so the reader inverts them back from a list (`INVERTED_IMAGES`, found by eye). All but one file are JPEG
-Lossless, which needs `pylibjpeg-libjpeg` (in the `dicom` extra). 14 films are line-enhanced renderings from Carestream
-DRX-Revolution scanners. No header marks them, and they are left in.
+Lossless, which needs `pylibjpeg-libjpeg` (in the `dicom` extra). Some films have a line-enhanced copy (Carestream
+DRX-Revolution, GE Optima). v1 keeps the copies; in v2 none that we know of is left in val or test, and 2 in train.
 
 Cases are split 50 / 10 / 40 as PadChest's patients, on the 14 conditions, age bins and sex, with training subsets
 nested from 2048 down to 256.
 
-Counts: 2,544 / 613 / 2,119 images (1,152 / 230 / 922 cases). Cases with each condition:
+Counts of midrc-sccm-virus-v1: 2,544 / 613 / 2,119 images (1,152 / 230 / 922 cases). midrc-sccm-virus-v2: 2,252 / 230 /
+922 images of the same cases. Cases with each condition:
 
 | condition | train | val | test |
 |---|---|---|---|
@@ -440,6 +483,34 @@ Counts: 2,544 / 613 / 2,119 images (1,152 / 230 / 922 cases). Cases with each co
 
 Val is thin for the last ones.
 
+### covid-19-ny-sbu
+
+COVID-19-NY-SBU (TCIA, Stony Brook University, CC BY 4.0) has the imaging of COVID-19 patients, with comorbidities that
+were abstracted from the chart by hand. They hold for the patient (`key` is `patient_id`). Unlike MIDRC's, they have an
+explicit no, and NA where the answer isn't known.
+
+The dataset root holds the CR and DX images of the Imaging Data Commons (v26),
+`images/<patient>/<study>/<series>/*.dcm`, and its clinical table, `clinical/covid_19_ny_sbu_clinical.parquet` (read
+with pyarrow, in the `parquet` extra).
+
+Only patients with an answer to all eight comorbidities are kept, 1,064 of 1,365, so that every label is scored on the
+same patients and the patients don't depend on which labels are. Left out, of 13,645 images: a comorbidity not known
+2,377, not frontal 9, not a chest image 5.
+
+The label set is the comorbidities that can be scored: Hypertension, Diabetes, Coronary artery disease and Other lung
+disease (asthma, ILD, pulmonary hypertension, ...). Malignancy just misses (36 test positives, 38 are needed), and
+heart failure, chronic kidney disease and COPD are rarer. Obesity isn't one of the abstracted comorbidities, only a
+flag of the measured BMI.
+
+Half of the images are line-enhanced copies of a standard film. Judged by their pixels, none is left in val or test
+and 3 are in train.
+
+Patients are split 50 / 10 / 40 as PadChest's, on all eight comorbidities, age bins and sex, with training subsets
+nested from 2048 down to 256.
+
+Counts: 2,535 / 105 / 426 images (533 / 105 / 426 patients). Patients with each label in val and test: Hypertension 46
+/ 185, Diabetes 26 / 103, Coronary artery disease 15 / 60, Other lung disease 15 / 62. Val is thin.
+
 ## Building and verifying
 
 `build_data_manifest build`:
@@ -454,11 +525,13 @@ Val is thin for the last ones.
 It refuses to overwrite an existing manifest, and refuses to run from a checkout that isn't clean. Run it as a job, so
 the recorded commit is the code that ran: `experiments/data-manifests.sh` builds mcr-v2, mcrn-v1, mcrnb-v1,
 mcrnb-frontal-v1, brax-v1, google-four-findings-v2, vindr-v2, padchest-v2, brax-v2, vindr-v3, padchest-v3, vindr-v4,
-padchest-v4, chexchonet-v1 and midrc-sccm-virus-v1, each followed by a verify job, and skips those already built. The v2s add training subsets to the v1s
-(built at 99051ad, same images, splits and labels), which stay as they are but re-derive only at that commit. brax-v2, vindr-v3 and padchest-v3
-redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`), which re-derive only at their build
-commits. vindr-v4 and padchest-v4 add the union label set to the v3s (same `data.csv`), and brax-v2 and the v3s
-re-derive only at theirs.
+padchest-v4, chexchonet-v1, midrc-sccm-virus-v1, vindr-v5, padchest-v5, chexchonet-v2, midrc-sccm-virus-v2 and
+covid-19-ny-sbu-v1, each followed by a verify job, and skips those already built. The v2s add training subsets to the
+v1s (built at 99051ad, same images, splits and labels), which stay as they are but re-derive only at that commit.
+brax-v2, vindr-v3 and padchest-v3 redefine the label sets of brax-v1, vindr-v2 and padchest-v2 (same `data.csv`),
+which re-derive only at their build commits. vindr-v4 and padchest-v4 add the union label set to the v3s (same
+`data.csv`), and brax-v2 and the v3s re-derive only at theirs. The v5s and v2s change which images are kept or the
+labels of vindr-v4, padchest-v4, chexchonet-v1 and midrc-sccm-virus-v1, which re-derive only at their build commits.
 
 The pretrain recipes read the cached parsed metadata of CheXpert+ and ReXGradient (their image sizes come from PNG
 headers), cached on every node; a node without it builds it, which reads every PNG header. It prints `provenance.json`'s

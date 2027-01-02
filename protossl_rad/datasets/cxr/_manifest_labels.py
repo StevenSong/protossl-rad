@@ -34,6 +34,7 @@ from ._brax_dataset import read_brax_labels, read_brax_study_labels
 from ._chestxray14_dataset import read_google_four_findings, read_nih_chexbert_labels
 from ._chexchonet_dataset import read_chexchonet_labels
 from ._midrc_dataset import read_midrc_conditions
+from ._nysbu_dataset import read_nysbu_comorbidities
 from ._padchest_dataset import read_padchest_labels
 from ._vindr_dataset import read_vindr_labels
 from ._report_labels import build_report_labels
@@ -45,8 +46,8 @@ def read_labrag_report_labels(path: str, *, dataset: str) -> pd.DataFrame:
     return build_report_labels(path, dataset=dataset)
 
 
-# reader name -> function(full path, **reader_args) -> raw labels, one row per key (study, image or patient id), one column
-# per label (at least the label set's)
+# reader name -> function(full path, **reader_args) -> raw labels, one row per key (study, image or patient id), one
+# column per label (at least the label set's)
 READERS = {
     "labrag-report-labels": read_labrag_report_labels,
     "brax-spreadsheet": read_brax_labels,
@@ -57,6 +58,7 @@ READERS = {
     "padchest-labels": read_padchest_labels,
     "chexchonet-labels": read_chexchonet_labels,
     "midrc-conditions": read_midrc_conditions,
+    "ny-sbu-comorbidities": read_nysbu_comorbidities,
 }
 # coding name -> its raw values besides blank (NaN). binary: 1 positive, 0 negative
 CODINGS = {"chexbert": (1.0, 0.0, -1.0), "binary": (1.0, 0.0)}

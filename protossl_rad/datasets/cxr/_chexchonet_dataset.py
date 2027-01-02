@@ -3,6 +3,7 @@ from pathlib import Path
 import pandas as pd
 
 from .._utils import read_image_sizes
+from ._downstream_rules import check_scorable_labels, keep_first_images
 from ._splits import demographic_classes, demographic_train_subsets, stratified_group_splits
 
 # CheXchoNet (Elias and Bhave, PhysioNet 2024): 71,589 PA CXRs of 24,689 patients with labels from echocardiograms
@@ -62,7 +63,7 @@ def read_chexchonet_labels(path: str) -> pd.DataFrame:
 
 def read_chexchonet_images(dataset_path: str) -> pd.DataFrame:
     # one row per image of METADATA_FILE: image_id, patient_id, study_id, view_raw (none), view, rel_path, age, sex,
-    # blank (one of BLANK_IMAGES)
+    # taken (cxr_time_offset, the time since a date of the release's), blank (one of BLANK_IMAGES)
     root = Path(dataset_path)
     raw = pd.read_csv(root / METADATA_FILE, dtype={"patient_id": str, "cxr_filename": str})
     lines = (root / CHECKSUMS_FILE).read_text().splitlines()
@@ -79,6 +80,7 @@ def read_chexchonet_images(dataset_path: str) -> pd.DataFrame:
             "rel_path": rel_path,
             "age": raw["age"],
             "sex": raw["sex"],
+            "taken": pd.to_timedelta(raw["cxr_time_offset"]),
             "blank": rel_path.map(checksums).isin(BLANK_IMAGES),
         }
     )
@@ -90,8 +92,9 @@ def read_chexchonet_images(dataset_path: str) -> pd.DataFrame:
 def derive_chexchonet_images(dataset_path: str) -> pd.DataFrame:
     """
     the images of a CheXchoNet data manifest: every image but BLANK_IMAGES, whatever its size, split by patient
-    (`SPLIT_FRACTIONS`), nested training subsets (`TRAIN_SUBSET_SIZES`), both stratified on LABELS, each with a
-    positive in every split
+    (`SPLIT_FRACTIONS`), then the first of each patient in val and test (`keep_first_images`; all in train, each image
+    is its own study), nested training subsets of those (`TRAIN_SUBSET_SIZES`), both stratified on LABELS. checks that
+    both can be scored (`check_scorable_labels`)
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     images = read_chexchonet_images(dataset_path)
@@ -106,8 +109,8 @@ def derive_chexchonet_images(dataset_path: str) -> pd.DataFrame:
     classes = pd.concat([positives, demographic_classes(images["age"], images["sex"])], axis=1)
     splits = stratified_group_splits(classes, images["patient_id"], SPLIT_FRACTIONS, seed=SPLIT_SEED)
     images["split"] = images["patient_id"].map(splits)
-    per_split = positives.groupby(images["split"]).sum()
-    if not (per_split > 0).all(axis=None) or len(per_split) != len(SPLIT_FRACTIONS):
-        raise ValueError(f"a label has no positive in some split:\n{per_split}")
+    images = keep_first_images(images, ["taken"])
+    check_scorable_labels(labels, images, key="image_id", label_names=LABELS)
+    positives = (labels.loc[images["image_id"]] == 1).set_axis(images.index)
     images["train_subset"] = demographic_train_subsets(images, positives, TRAIN_SUBSET_SIZES)
     return images

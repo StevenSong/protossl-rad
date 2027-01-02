@@ -18,8 +18,11 @@
 # pinned to kg35-nvl03 when only it had CheXpert+'s and ReXGradient's parsed metadata cached; every node has it now
 # (and a node without it builds it, slowly), so mcrnb-frontal-v1 isn't pinned. chexchonet-v1 (CheXchoNet, echo
 # labels) and midrc-sccm-virus-v1 (MIDRC SCCM VIRUS, comorbidities of its case form) are the semantically
-# non-overlapping pair. A manifest is never overwritten: one that exists is skipped, so this only submits the ones not
-# built yet.
+# non-overlapping pair. vindr-v5, padchest-v5, chexchonet-v2 and midrc-sccm-virus-v2 are vindr-v4's, padchest-v4's,
+# chexchonet-v1's and midrc-sccm-virus-v1's splits with the first image of each patient in val and test and of each
+# study in train, and every label whose test AUROC has a 95% CI within +-.10 (vindr-v5's data.csv is byte-identical to
+# v4's); covid-19-ny-sbu-v1 (COVID-19-NY-SBU, chart comorbidities) has the same rules. A manifest is never
+# overwritten: one that exists is skipped, so this only submits the ones not built yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -59,4 +62,10 @@ manifest vindr-v4 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
 manifest padchest-v4 padchest "" "--dataset padchest $CXR/padchest"
 manifest chexchonet-v1 chexchonet "" "--dataset chexchonet $CXR/chexchonet"
 manifest midrc-sccm-virus-v1 midrc-sccm-virus "" "--dataset midrc-sccm-virus $CXR/midrc-sccm-virus"
+manifest vindr-v5 vindr "" "--dataset vindr-cxr $CXR/vindr-cxr"
+manifest padchest-v5 padchest "" "--dataset padchest $CXR/padchest"
+manifest chexchonet-v2 chexchonet "" "--dataset chexchonet $CXR/chexchonet"
+manifest midrc-sccm-virus-v2 midrc-sccm-virus "" "--dataset midrc-sccm-virus $CXR/midrc-sccm-virus"
+# only kg35-nvl03 has the dataset so far
+manifest covid-19-ny-sbu-v1 covid-19-ny-sbu "" "--dataset covid-19-ny-sbu $CXR/covid-19-ny-sbu" -w kg35-nvl03
 echo "${ids# }"

@@ -9,7 +9,7 @@ import torch
 from PIL import Image
 
 from protossl_rad.datasets.cxr import DOWNSTREAM_DATASETS, ManifestCXRDataset, open_data_manifest
-from protossl_rad.datasets.cxr import _chexchonet_dataset
+from protossl_rad.datasets.cxr import _chexchonet_dataset, _downstream_rules
 from protossl_rad.datasets.cxr._chexchonet_dataset import (
     BLANK_IMAGES,
     CHECKSUMS_FILE,
@@ -44,6 +44,8 @@ def chexchonet_root(tmp_path, monkeypatch):
                 {
                     "patient_id": f"patient{p}",
                     "cxr_filename": name,
+                    # the second image was taken first
+                    "cxr_time_offset": f"{2000 + p - 300 * i} days 09:20:05.326807",
                     "age": 18 + p % 73,
                     "sex": "MF"[p % 2],
                     "slvh": slvh,
@@ -55,6 +57,7 @@ def chexchonet_root(tmp_path, monkeypatch):
     (tmp_path / CHECKSUMS_FILE).write_text("\n".join(checksums) + "\n")
     monkeypatch.setattr(_chexchonet_dataset, "BLANK_IMAGES", (checksums[5].split()[0],))  # patient2_1
     monkeypatch.setattr(_chexchonet_dataset, "TRAIN_SUBSET_SIZES", (128, 64))
+    monkeypatch.setattr(_downstream_rules, "MAX_CI_HALF_WIDTH", 0.25)
     return str(tmp_path)
 
 
@@ -72,8 +75,13 @@ def test_read_chexchonet_labels(chexchonet_root):
 
 def test_derive_chexchonet_images(chexchonet_root, monkeypatch):
     images = derive_chexchonet_images(chexchonet_root)
-    # every image but the blank one, at the released size
-    assert len(images) == 2 * N_PATIENTS - 1 and "patient2_1" not in set(images["image_id"])
+    # no blank image, at the released size; every image in train, each patient's first elsewhere
+    train = images["split"] == "train"
+    assert "patient2_1" not in set(images["image_id"]) and images["patient_id"].nunique() == N_PATIENTS
+    per_patient = images[train].groupby("patient_id").size()
+    assert set(per_patient) <= {1, 2} and (per_patient == 1).sum() == ("patient2" in per_patient.index)
+    first = images.loc[~train, "patient_id"] + "_1"
+    assert (images.loc[~train, "image_id"] == first.replace("patient2_1", "patient2_0")).all()
     assert (images[["width", "height"]] == 224).all(axis=None) and set(images["view"]) == {"frontal"}
     assert (images.groupby("patient_id")["split"].nunique() == 1).all()
     share = images.drop_duplicates("patient_id")["split"].value_counts(normalize=True)
@@ -102,15 +110,16 @@ def test_chexchonet_build_open_verify(chexchonet_root, tmp_path, capsys):
         assert ((ds.labels == 1).sum(0) > 0).all() and set(ds.labels.unique().tolist()) == {0, 1}
     assert ds[0]["image"].size == (224, 224)
     tool.verify(argparse.Namespace(manifest=str(out)), paths)
-    assert f"OK, {2 * N_PATIENTS - 1} images reproduced" in capsys.readouterr().out
+    assert f"OK, {len(m.table)} images reproduced" in capsys.readouterr().out
 
 
 def test_age_sex_features():
     age, sex = pd.Series([60, 80.0]), pd.Series(["Male", "F"])
     assert age_sex_baseline.age_sex_features(age, sex).tolist() == [[0, 0, 1, 0, 0], [2, 4, 0, 0, 0]]
+    assert age_sex_baseline.age_sex_features(age[:1], pd.Series(["O"])).tolist() == [[0, 0, 0.5, 0, 0]]
     with pytest.raises(ValueError, match="1 images have no age"):
         age_sex_baseline.age_sex_features(pd.Series([60, None]), sex)
-    with pytest.raises(ValueError, match="expected male or female"):
+    with pytest.raises(ValueError, match="expected male, female or other"):
         age_sex_baseline.age_sex_features(age, pd.Series(["M", None]))
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 from tqdm import tqdm
 
+from ._downstream_rules import check_scorable_labels, keep_first_images
 from ._splits import stratified_group_splits, train_subset_column
 
 # VinDr-CXR (PhysioNet): 18,000 adult postero-anterior CXRs as DICOM, <root>/{train,test}/<image_id>.dicom, with image
@@ -21,9 +22,7 @@ READERS_PER_TRAIN_IMAGE = 3
 # are a consensus already)
 MAJORITY = 2
 # the labels the split and the training subsets stratify on (majority positives), VinDr's own names in this order:
-# vindr-v2's label sets, so later manifests keep its splits and subsets. labels with < 10 test positives (Edema,
-# Clavicle fracture, COPD, Lung cyst, Emphysema, Enlarged PA, Lung cavity) and the catch-alls (Other lesion, Other
-# disease(s)) are in none
+# vindr-v2's label sets, so later manifests keep its splits and subsets
 STRATIFY_LABELS = [
     "No finding",
     "Cardiomegaly",
@@ -47,7 +46,8 @@ STRATIFY_LABELS = [
 ]
 # the label sets, VinDr's own names. overlap: the label maps to an intersection10 label (SupProto MCRN's labels, see
 # `_chestxray14_dataset.CHEXBERT_FROM_NIH`) by the CheXpert labeller's mention phrases, which CheXbert imitates: the
-# mapping; non-overlap: it doesn't. No finding is in neither (not a finding)
+# mapping; non-overlap: it doesn't. together they are every label that can be scored on the test set
+# (`_downstream_rules.check_scorable_labels`) but EXCLUDED_LABELS
 OVERLAP = {
     "Cardiomegaly": "Cardiomegaly",
     "Pneumonia": "Pneumonia",
@@ -61,11 +61,11 @@ OVERLAP = {
     "Atelectasis": "Atelectasis",
     "Lung Opacity": "Lung Opacity",
     "Infiltration": "Lung Opacity",
-    "Pneumothorax": "Pneumothorax",
 }
-# Rib fracture: Fracture isn't an intersection10 label. Aortic enlargement: Enlarged Cardiomediastinum's "contour"
-# isn't either
-NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis", "Mediastinal shift", "Rib fracture"]
+# Aortic enlargement: Enlarged Cardiomediastinum's "contour" isn't an intersection10 label's
+NON_OVERLAP = ["Aortic enlargement", "Calcification", "Tuberculosis"]
+# not a finding, and the catch-alls
+EXCLUDED_LABELS = ["No finding", "Other lesion", "Other disease"]
 # the official test set is the test split, the official training images are split into train and val by ProtoSSL's
 # stratifier on STRATIFY_LABELS
 TRAIN_VAL_FRACTIONS = {"train": 0.9, "val": 0.1}
@@ -111,8 +111,8 @@ def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFra
     """
     the images of a VinDr-CXR data manifest: every labelled image with a short edge >= min_short_edge (DICOM
     Rows / Columns), test = the official test set, the official training images split into train and val, nested
-    training subsets (`TRAIN_SUBSET_SIZES`), both stratified on STRATIFY_LABELS. every one of them has a positive in
-    every split
+    training subsets (`TRAIN_SUBSET_SIZES`), both stratified on STRATIFY_LABELS. checks the label sets
+    (`check_scorable_labels`)
     :returns: one row per image, the data manifest's DATA_COLUMNS
     """
     labels_dir = Path(dataset_path) / LABELS_DIR
@@ -135,9 +135,10 @@ def derive_vindr_images(dataset_path: str, *, min_short_edge: int) -> pd.DataFra
     dev = images[images["official"] == "train"]
     splits = stratified_group_splits(positives.loc[dev.index], dev["image_id"], TRAIN_VAL_FRACTIONS, seed=SPLIT_SEED)
     images.loc[dev.index, "split"] = dev["image_id"].map(splits)
-    per_split = positives.groupby(images["split"]).sum()
-    if not (per_split > 0).all(axis=None) or len(per_split) != 3:
-        raise ValueError(f"a label has no positive in some split:\n{per_split}")
+    # each image is its own patient and study: this keeps them all, and a repeated id would show in the counts
+    images = keep_first_images(images, [])
+    label_names = [*OVERLAP, *NON_OVERLAP]
+    check_scorable_labels(labels, images, key="image_id", label_names=label_names, excluded=EXCLUDED_LABELS)
     train = images["split"] == "train"
     ids = images.loc[train, "image_id"]
     unstratified = pd.Series("all", index=ids)

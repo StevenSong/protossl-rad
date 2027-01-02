@@ -23,10 +23,15 @@ import torch
 from protossl_rad.datasets.cxr import ManifestCXRDataset, open_data_manifest
 from protossl_rad.datasets.cxr._chexchonet_dataset import read_chexchonet_images
 from protossl_rad.datasets.cxr._midrc_dataset import read_midrc_images
+from protossl_rad.datasets.cxr._nysbu_dataset import read_nysbu_images
 from protossl_rad.downstream import probe
 
 # dataset -> full path to its root -> a row per image with image_id, age (years) and sex, as its recipe splits on
-DEMOGRAPHICS = {"chexchonet": read_chexchonet_images, "midrc-sccm-virus": read_midrc_images}
+DEMOGRAPHICS = {
+    "chexchonet": read_chexchonet_images,
+    "midrc-sccm-virus": read_midrc_images,
+    "covid-19-ny-sbu": read_nysbu_images,
+}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -48,14 +53,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def age_sex_features(age: pd.Series, sex: pd.Series) -> torch.Tensor:
-    """(N, 5): age and age^2 (in decades from 60), male, and male times each"""
+    """(N, 5): age and age^2 (in decades from 60), male (1, female 0, other halfway), and male times each"""
     if age.isna().any():
         raise ValueError(f"{int(age.isna().sum())} images have no age")
     sex = sex.astype("string").str.upper().str[:1]
-    if not sex.isin(["M", "F"]).all():
-        raise ValueError(f"expected male or female, got {sorted(sex[~sex.isin(['M', 'F'])].dropna().unique())} or none")
+    male = {"M": 1.0, "F": 0.0, "O": 0.5}
+    if not sex.isin(list(male)).all():
+        unexpected = sorted(sex[~sex.isin(list(male))].dropna().unique())
+        raise ValueError(f"expected male, female or other, got {unexpected} or none")
     a = torch.tensor(((age - 60) / 10).to_numpy(dtype="float32"))
-    m = torch.tensor((sex == "M").to_numpy(dtype="float32"))
+    m = torch.tensor(sex.map(male).to_numpy(dtype="float32"))
     return torch.stack([a, a**2, m, m * a, m * a**2], dim=1)
 
 

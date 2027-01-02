@@ -134,9 +134,12 @@ def nested_train_subsets(
     for size in sorted(sizes, reverse=True):
         if not len(held_out) < size < len(current) + len(held_out):
             raise ValueError(f"subset size {size} must be within ({len(held_out)}, {len(current) + len(held_out)})")
-        _, current = train_test_split(
-            current, test_size=size - len(held_out), stratify=pool_rare_strata(strata.loc[current]), random_state=seed
+        stratify = pool_rare_strata(strata.loc[current]).to_numpy(dtype=object)
+        # positions, as sklearn can't index the strings pandas keeps in pyarrow where that is installed
+        _, chosen = train_test_split(
+            np.arange(len(current)), test_size=size - len(held_out), stratify=stratify, random_state=seed
         )
+        current = current[chosen]
         out[size] = labels.index[held | labels.index.isin(current)]
     return out
 
