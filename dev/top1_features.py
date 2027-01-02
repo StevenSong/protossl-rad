@@ -103,6 +103,10 @@ for _run, (_v, _its) in {"20ep-m0.998-no-token-koleo": ("v1-34118", 973), "20ep-
 for _crops, _v in {"4x294": "v1-34136", "4x196": "v1-34138"}.items():
     _run = f"protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local{_crops}"
     MODELS[f"{_run}-ep020"] = (DINO + f"{_run}/learn-prototypes/{_v}/protossl_export.pth", {})
+# one change against the run without the token KoLeo: style augmentation (a random tone curve and random gains per frequency
+# band on the training crops), aimed at the scanner; final only
+MODELS["protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug-ep020"] = (
+    DINO + "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug/learn-prototypes/v1-34168/protossl_export.pth", {})
 # SupProto MCRNB's val-selected checkpoint, latent bank (the 12-20 decomposition has it in bf16)
 MODELS["supproto-mcrnb-ep038"] = (
     RUNS + "supproto-mcrnb/learn-prototypes-supervised/v1-33746/protossl_export_epoch038.pth", {})
@@ -115,7 +119,8 @@ ROTATIONS = 3
 ROTATED = []
 for _name in ("protossl-mcrnb-frontal-20ep-m0.998-ep020", "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-ep020",
               "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x294-ep020",
-              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020", "supproto-mcrnb-ep038",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-local4x196-ep020",
+              "protossl-mcrnb-frontal-20ep-m0.998-no-token-koleo-style-aug-ep020", "supproto-mcrnb-ep038",
               "supproto-mcrnb-frontal-20ep-ep020"):
     MODELS[f"{_name}-rotated"] = MODELS[_name]
     ROTATED.append(f"{_name}-rotated")
