@@ -15,8 +15,8 @@ MANIFEST=/shared/gpudata/songs1/protossl-rad-shared/data-manifests/covid-19-ny-s
 ids=""
 for node in kg35-nvl01 kg35-nvl02 kg35-nvl03 kg35-nvl04; do
   data="--data-manifest $MANIFEST --dataset covid-19-ny-sbu /opt/gpudata/cxr/covid-19-ny-sbu"
-  b=$(s -w $node --cpus-per-task=32 --mem=64G -- python -m protossl_rad.tools.cache_cxr_images $data)
-  c=$(s -d afterok:$b -w $node --cpus-per-task=32 --mem=64G -- python -m protossl_rad.tools.check_cxr_cache $data)
+  b=$(s -w $node --cpus-per-task=16 --mem=64G -- python -m protossl_rad.tools.cache_cxr_images $data)
+  c=$(s -d afterok:$b -w $node --cpus-per-task=16 --mem=64G -- python -m protossl_rad.tools.check_cxr_cache $data)
   ids+=" $node $b $c"
 done
 echo "${ids# }"
